@@ -147,11 +147,17 @@ const state = (page) => page.evaluate(() => window.__trip.state());
     window.__trip.connectTestNode(g);
     await new Promise((r) => setTimeout(r, 500));
     g.gain.value = 1;
-    let prev = window.__trip.state().audio.bands.bass, maxStep = 0;
-    for (let i = 0; i < 30; i++) { await new Promise((r) => requestAnimationFrame(r)); const b = window.__trip.state().audio.bands.bass; maxStep = Math.max(maxStep, b - prev); prev = b; }
-    return { maxStep, final: prev };
+    // frame-rate independent: how long until the bass band covers 80% of its rise
+    const t0 = performance.now();
+    let t80 = -1, final = 0;
+    while (performance.now() - t0 < 2500) {
+      await new Promise((r) => requestAnimationFrame(r));
+      final = window.__trip.state().audio.bands.bass;
+      if (t80 < 0 && final >= 0.8 * 0.79) t80 = performance.now() - t0;
+    }
+    return { t80, final };
   });
-  check('audio-driven bands rise smoothly (no instant jumps)', jump.maxStep < 0.35 && jump.final > 0.3, 'max step per frame ' + jump.maxStep.toFixed(3) + ', final ' + jump.final.toFixed(2));
+  check('audio-driven bands rise smoothly (no instant jumps)', jump.t80 >= 80 && jump.final > 0.3, 'reached 80% after ' + Math.round(jump.t80) + ' ms' + ', final ' + jump.final.toFixed(2));
 
   // 9. camera warp: optional, falls back cleanly
   await page.click('#camBtn');
