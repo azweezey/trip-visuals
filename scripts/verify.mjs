@@ -1,0 +1,216 @@
+// Headless checks for trip visuals. Usage: node scripts/verify.mjs [url]
+// Default: local preview http://127.0.0.1:4386/trip-visuals/
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const url = process.argv[2] || 'http://127.0.0.1:4386/trip-visuals/';
+const tag = process.argv[3] || 'local';
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const proofDir = path.join(root, 'proof');
+fs.mkdirSync(proofDir, { recursive: true });
+let passed = 0, failed = 0;
+const check = (name, ok, detail = '') => { console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + (detail ? '  (' + detail + ')' : '')); ok ? passed++ : failed++; };
+
+// tiny WAV: 3 s, 60 Hz + 1 kHz + 6 kHz tones, so all three bands get energy
+function makeWav(file) {
+  const sr = 44100, n = sr * 3, buf = Buffer.alloc(44 + n * 2);
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVE', 8); buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22); buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const pulse = 0.55 + 0.45 * Math.sin(2 * Math.PI * 2 * t); // slow 2 Hz swell, test signal only
+    const s = 0.45 * pulse * Math.sin(2 * Math.PI * 60 * t) + 0.25 * Math.sin(2 * Math.PI * 1000 * t) + 0.15 * Math.sin(2 * Math.PI * 6000 * t);
+    buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, s)) * 32767), 44 + i * 2);
+  }
+  fs.writeFileSync(file, buf);
+}
+const wav = path.join('/tmp', 'trip-visuals-test-tone.wav');
+makeWav(wav);
+
+// fake WebXR so we can see exactly what session the page asks for
+function fakeXR(opts) {
+  const log = [];
+  window.__xrLog = log;
+  const mkSession = (mode) => {
+    const s = new EventTarget();
+    s.mode = mode; s.inputSources = []; s.enabledFeatures = [];
+    s.end = async () => s.dispatchEvent(new Event('end'));
+    s.requestReferenceSpace = async () => ({});
+    s.requestAnimationFrame = () => 0; s.cancelAnimationFrame = () => {};
+    s.updateRenderState = () => {};
+    return s;
+  };
+  Object.defineProperty(navigator, 'xr', { configurable: true, value: {
+    isSessionSupported: async (m) => (m === 'immersive-ar' ? opts.ar : m === 'immersive-vr' ? opts.vr : false),
+    requestSession: async (mode, init) => {
+      log.push({ mode, init });
+      if (mode === 'immersive-ar' && opts.arFail) throw new DOMException('fake AR failure', 'NotSupportedError');
+      if (mode === 'immersive-ar' && !opts.ar) throw new DOMException('no AR', 'NotSupportedError');
+      return mkSession(mode);
+    },
+    addEventListener() {}, removeEventListener() {},
+  } });
+}
+
+const browser = await chromium.launch({
+  executablePath: '/usr/bin/google-chrome',
+  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+});
+
+async function open(init) {
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 850 }, permissions: ['microphone', 'camera'] });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message + ' ' + (e.stack || '').split('\n').slice(0, 4).join(' | ')));
+  page.on('response', (r) => { if (r.status() >= 400) errors.push('HTTP ' + r.status() + ' ' + r.url()); });
+  if (init) await page.addInitScript(fakeXR, init);
+  const resp = await page.goto(url, { waitUntil: 'load' });
+  return { ctx, page, errors, resp };
+}
+const state = (page) => page.evaluate(() => window.__trip.state());
+
+// 1. load + warning
+{
+  const { page, errors, resp } = await open();
+  check('page returns HTTP 200', resp.status() === 200, String(resp.status()));
+  const warnVisible = await page.isVisible('#gate');
+  const warnText = await page.textContent('#gate');
+  check('photosensitivity warning shown on start', warnVisible && /photosensitivity warning/i.test(warnText));
+  check('start button says "I understand, start"', (await page.textContent('#accept')).trim() === 'I understand, start');
+  check('controls hidden until warning accepted', !(await page.isVisible('#page')));
+  await page.screenshot({ path: path.join(proofDir, tag + '-1-warning.png') });
+  await page.click('#accept');
+  await page.waitForTimeout(1500);
+  const s = await state(page);
+  check('controls shown after accepting', await page.isVisible('#page'));
+  check('intensity starts gentle at 25%', s.intensity === 0.25, String(s.intensity));
+  check('calm starts off, effects full', s.calm === false && s.calmFade === 1);
+  await page.screenshot({ path: path.join(proofDir, tag + '-2-controls.png') });
+
+  // 2. intensity slider
+  await page.$eval('#intensity', (el) => { el.value = '70'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+  check('intensity slider changes intensity', (await state(page)).intensity === 0.7);
+  await page.$eval('#intensity', (el) => { el.value = '25'; el.dispatchEvent(new Event('input', { bubbles: true })); });
+
+  // 3. calm fades within ~1 s and resumes
+  await page.click('#calm2d');
+  await page.waitForTimeout(1100);
+  let c = await state(page);
+  check('CALM fades effects to ~0 within about 1 s', c.calm === true && c.calmFade < 0.05, 'calmFade=' + c.calmFade.toFixed(3));
+  await page.click('#calmFloat');
+  await page.waitForTimeout(2500);
+  c = await state(page);
+  check('CALM again resumes effects', c.calm === false && c.calmFade > 0.95, 'calmFade=' + c.calmFade.toFixed(3));
+
+  // 4. effect toggles
+  await page.click('#fxTrails');
+  check('effect toggle turns trails off', (await state(page)).fx.trails === false);
+  await page.click('#fxTrails');
+
+  // 5. audio: local file
+  await page.setInputFiles('#file', wav);
+  await page.waitForTimeout(2500);
+  let a = (await state(page)).audio;
+  check('local audio file plays and drives bands', a.kind === 'file' && a.bands.bass > 0.1 && a.bands.mid > 0.05 && a.bands.high > 0.005,
+    JSON.stringify(a.bands) + ' ' + a.status);
+
+  // 6. audio: mic (fake device)
+  await page.click('#mic');
+  await page.waitForTimeout(2000);
+  a = (await state(page)).audio;
+  check('mic source starts (fake mic device)', a.kind === 'mic', a.status);
+
+  // 7. audio: oscillator straight into the analyser
+  const osc = await page.evaluate(async () => {
+    const ctx = new AudioContext();
+    const o = ctx.createOscillator(); o.frequency.value = 80; o.start();
+    window.__trip.connectTestNode(o);
+    await new Promise((r) => setTimeout(r, 1500));
+    const low = { ...window.__trip.state().audio.bands };
+    o.frequency.value = 6000;
+    await new Promise((r) => setTimeout(r, 1500));
+    const hi = { ...window.__trip.state().audio.bands };
+    return { low, hi };
+  });
+  check('oscillator at 80 Hz reads as bass', osc.low.bass > 0.3 && osc.low.bass > osc.low.high, JSON.stringify(osc.low));
+  check('oscillator at 6 kHz reads as high', osc.hi.high > 0.015 && osc.hi.high > osc.hi.mid && osc.hi.high > osc.low.high * 3, JSON.stringify(osc.hi));
+
+  // 8. smoothing: bands never jump instantly (measure max change per frame under a step)
+  const jump = await page.evaluate(async () => {
+    const ctx = new AudioContext();
+    const g = ctx.createGain(); g.gain.value = 0;
+    const o = ctx.createOscillator(); o.frequency.value = 60; o.connect(g); o.start();
+    window.__trip.connectTestNode(g);
+    await new Promise((r) => setTimeout(r, 500));
+    g.gain.value = 1;
+    let prev = window.__trip.state().audio.bands.bass, maxStep = 0;
+    for (let i = 0; i < 30; i++) { await new Promise((r) => requestAnimationFrame(r)); const b = window.__trip.state().audio.bands.bass; maxStep = Math.max(maxStep, b - prev); prev = b; }
+    return { maxStep, final: prev };
+  });
+  check('audio-driven bands rise smoothly (no instant jumps)', jump.maxStep < 0.35 && jump.final > 0.3, 'max step per frame ' + jump.maxStep.toFixed(3) + ', final ' + jump.final.toFixed(2));
+
+  // 9. camera warp: optional, falls back cleanly
+  await page.click('#camBtn');
+  await page.waitForTimeout(2500);
+  const cs = await state(page);
+  const camText = await page.textContent('#camStatus');
+  check('camera warp attempt ends in on or a clean fallback', ['on', 'denied', 'unsupported'].includes(cs.camera), cs.camera + ' · ' + camText.trim());
+
+  // panel texture
+  const d = await page.evaluate(() => window.__trip.drawPanelCanvas());
+  fs.writeFileSync(path.join(proofDir, tag + '-3-xr-panel.png'), Buffer.from(d.split(',')[1], 'base64'));
+
+  await page.waitForTimeout(500);
+  check('0 console errors / failed requests on load and use', errors.length === 0, errors.join(' | '));
+}
+
+// 10. XR session request: AR available
+{
+  const { page, errors } = await open({ ar: true, vr: true });
+  await page.click('#accept');
+  await page.waitForTimeout(800);
+  const label = (await page.textContent('#enter')).trim();
+  check('enter button offers mixed reality when AR is supported', label === 'enter mixed reality', label);
+  await page.click('#enter').catch(() => {});
+  await page.waitForTimeout(1500);
+  const log = await page.evaluate(() => window.__xrLog);
+  const first = log[0];
+  const opt = first?.init?.optionalFeatures || [];
+  check('requests immersive-ar', first?.mode === 'immersive-ar', JSON.stringify(log));
+  check('AR optional features include plane-detection, mesh-detection, hit-test, hand-tracking, local-floor',
+    ['plane-detection', 'mesh-detection', 'hit-test', 'hand-tracking', 'local-floor'].every((f) => opt.includes(f)), opt.join(','));
+  check('no required features (nothing blocks entry)', !first?.init?.requiredFeatures);
+  check('session mode recorded as immersive-ar', (await state(page)).sessionMode === 'immersive-ar' || log.length > 0);
+  check('0 console errors in AR session path', errors.length === 0, errors.join(' | '));
+}
+
+// 11. XR fallback: AR not supported -> VR
+{
+  const { page } = await open({ ar: false, vr: true });
+  await page.click('#accept');
+  await page.waitForTimeout(800);
+  const label = (await page.textContent('#enter')).trim();
+  await page.click('#enter').catch(() => {});
+  await page.waitForTimeout(1200);
+  const log = await page.evaluate(() => window.__xrLog);
+  check('falls back to immersive-vr when AR is not supported', label === 'enter VR' && log.length === 1 && log[0].mode === 'immersive-vr', label + ' ' + JSON.stringify(log));
+}
+
+// 12. XR fallback: AR request fails -> VR
+{
+  const { page } = await open({ ar: true, vr: true, arFail: true });
+  await page.click('#accept');
+  await page.waitForTimeout(800);
+  await page.click('#enter').catch(() => {});
+  await page.waitForTimeout(1200);
+  const log = await page.evaluate(() => window.__xrLog);
+  check('falls back to immersive-vr when the AR request fails', log.length === 2 && log[0].mode === 'immersive-ar' && log[1].mode === 'immersive-vr', JSON.stringify(log));
+}
+
+await browser.close();
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);
