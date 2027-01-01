@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0714" />
   <title>trip visuals · Mesa Nights</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-  <script type="module" crossorigin src="/trip-visuals/assets/index-iEMys2p2.js"></script>
-  <link rel="stylesheet" crossorigin href="/trip-visuals/assets/index-CuaUyoZW.css">
+  <script type="module" crossorigin src="/trip-visuals/assets/index-Das2JKdS.js"></script>
+  <link rel="stylesheet" crossorigin href="/trip-visuals/assets/index-D0PfBxO9.css">
 </head>
 <body>
   <div id="app"></div>
@@ -25,6 +25,7 @@
         to flashing light. Stop right away if you feel dizzy, strange or unwell, and use the big
         <b>CALM</b> button any time to fade everything back to plain passthrough.</p>
       </div>
+      <p class="laser-safety">keep laser beams above head height: lasers can hurt your eyes and the headset cameras.</p>
       <button id="accept" class="big primary">I understand, start</button>
     </div>
   </div>
@@ -86,6 +87,18 @@
           <button id="patHoneycomb" class="btn toggle" aria-pressed="false">honeycomb</button>
           <button id="patCobweb" class="btn toggle" aria-pressed="false">cobweb</button>
         </div>
+      </div>
+
+      <div class="group">
+        <div class="label">laser mode</div>
+        <div class="row wrap">
+          <button id="laserBtn" class="btn toggle">laser mode</button>
+          <button id="laserMinus" class="btn">−</button>
+          <span id="laserSensVal" class="sens">medium</span>
+          <button id="laserPlus" class="btn">+</button>
+        </div>
+        <p id="laserNote" class="status small">laser mode off · sensitivity medium</p>
+        <p class="status small">keep laser beams above head height: lasers can hurt your eyes and the headset cameras.</p>
       </div>
 
       <div class="group">
