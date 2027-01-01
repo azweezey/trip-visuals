@@ -111,6 +111,7 @@ laserOut.width = LASER_W; laserOut.height = LASER_H;
 const lo = laserOut.getContext('2d')!;
 const laserTex = new THREE.CanvasTexture(laserOut);
 laserTex.colorSpace = THREE.SRGBColorSpace;
+laserTex.premultiplyAlpha = true; // additive One/One ignores alpha, so upload premultiplied color
 const laserQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
   map: laserTex, transparent: true, depthTest: false, depthWrite: false,
   blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
