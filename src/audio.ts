@@ -1,5 +1,5 @@
-// Audio analysis for trip visuals: mic or a local file -> AnalyserNode -> smoothed bass / mid / high + beat energy.
-// Nothing is bundled; the file comes from the user's own file picker. Mic audio is never played back (no feedback).
+// Audio analysis for trip visuals: Mesa Nights playlist, mic or a local file -> AnalyserNode -> smoothed bass / mid / high + beat energy.
+// Playlist = Josh's own Mesa Nights songs, streamed on demand. Mic audio is never played back (no feedback).
 
 export interface Bands { bass: number; mid: number; high: number; beat: number; level: number; }
 
@@ -52,13 +52,22 @@ export class BandTracker {
   get scratch() { if (this.freq.length === 0) this.freq = new Float32Array(1); return this.freq; }
 }
 
-export type AudioSourceKind = 'none' | 'mic' | 'file';
+export type AudioSourceKind = 'none' | 'playlist' | 'mic' | 'file';
+export interface Track { title: string; file: string; }
 
 export class AudioEngine {
   ctx: AudioContext | null = null;
   analyser: AnalyserNode | null = null;
-  kind: AudioSourceKind = 'none';
-  status = 'no audio yet';
+  kind: AudioSourceKind = 'playlist';
+  status = 'Mesa Nights playlist ready · tap play';
+  tracks: Track[] = [];
+  trackIndex = 0;
+  playlistError = '';
+  private listEl: HTMLAudioElement | null = null;
+  private listNode: MediaElementAudioSourceNode | null = null;
+  private listLoaded = -1;
+  private listToken = 0;
+  onChange: () => void = () => {};
   fileName = '';
   playing = false;
   private micStream: MediaStream | null = null;
@@ -85,7 +94,104 @@ export class AudioEngine {
     try { this.srcNode?.disconnect(); } catch { /* already gone */ }
     this.srcNode = null;
     if (this.micStream) { for (const t of this.micStream.getTracks()) t.stop(); this.micStream = null; }
-    if (this.el) { this.el.pause(); this.playing = false; }
+    if (this.el) { this.el.pause(); }
+    if (this.listEl) { this.listEl.pause(); }
+    this.listToken++;
+    this.playing = false;
+  }
+
+  async loadPlaylist() {
+    try {
+      const base = import.meta.env.BASE_URL;
+      const resp = await fetch(base + 'audio/tracks.json');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json() as Track[];
+      if (!Array.isArray(data) || data.length === 0) throw new Error('empty playlist');
+      this.tracks = data;
+    } catch (e) {
+      this.playlistError = 'could not load the Mesa Nights playlist: ' + ((e as Error)?.message || 'error');
+      if (this.kind === 'playlist') this.status = this.playlistError;
+    }
+    this.onChange();
+  }
+
+  get currentTrack(): Track | undefined { return this.tracks[this.trackIndex]; }
+  get playlistElement() { return this.listEl; }
+
+  // Called from the tap that enters XR, so a later pinch in the headset can start sound.
+  unlock() { try { this.ensureCtx(); } catch { /* playback reports errors */ } }
+
+  selectPlaylist(): Promise<boolean> {
+    if (this.kind === 'playlist' && this.playing) return Promise.resolve(true);
+    return this.playPlaylist(this.trackIndex);
+  }
+
+  async playPlaylist(index = this.trackIndex): Promise<boolean> {
+    if (this.tracks.length === 0) {
+      this.status = this.playlistError || 'Mesa Nights playlist is still loading';
+      this.onChange();
+      return false;
+    }
+    try {
+      const ctx = this.ensureCtx();
+      index = (index + this.tracks.length) % this.tracks.length;
+      if (!this.listEl) {
+        this.listEl = new Audio();
+        this.listEl.preload = 'none';
+        this.listEl.loop = false;
+        this.listEl.addEventListener('ended', () => {
+          if (this.kind === 'playlist') void this.playPlaylist(this.trackIndex + 1);
+        });
+        this.listNode = ctx.createMediaElementSource(this.listEl);
+        this.listNode.connect(ctx.destination);
+      }
+      const switching = this.kind !== 'playlist' || this.srcNode !== this.listNode;
+      if (switching) {
+        this.disconnectSource();
+        this.listNode!.connect(this.analyser!);
+        this.srcNode = this.listNode;
+      }
+      this.kind = 'playlist';
+      ++this.listToken;
+      if (this.listLoaded !== index) {
+        this.listEl.pause();
+        this.listEl.src = import.meta.env.BASE_URL + this.tracks[index].file;
+        this.listLoaded = index;
+      }
+      this.trackIndex = index;
+      this.playing = true;
+      this.status = 'playing ' + this.tracks[index].title;
+      this.onChange();
+      await this.listEl.play();
+      return true;
+    } catch (e) {
+      // A quick next/prev tap interrupts the previous play() call; ignore that.
+      if ((e as Error)?.name === 'AbortError') return false;
+      this.playing = false;
+      this.status = 'could not play the song: ' + ((e as Error)?.message || 'error');
+      this.onChange();
+      return false;
+    }
+  }
+
+  async togglePlaylist() {
+    if (this.kind === 'playlist' && this.listEl && this.playing) {
+      this.listToken++;
+      this.listEl.pause();
+      this.playing = false;
+      this.status = 'paused · ' + (this.currentTrack?.title || 'Mesa Nights');
+      this.onChange();
+      return;
+    }
+    await this.playPlaylist(this.trackIndex);
+    this.onChange();
+  }
+
+  async stepPlaylist(delta: number) {
+    if (this.tracks.length === 0) return;
+    // Changing tracks is a user tap, so it starts playing the chosen song.
+    await this.playPlaylist(this.trackIndex + delta);
+    this.onChange();
   }
 
   async useMic(): Promise<boolean> {

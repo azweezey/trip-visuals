@@ -3,7 +3,7 @@
 Mixed-reality "trip visuals" for the **Meta Quest 3** in the Meta Quest Browser. No install, no sideloading.
 Passthrough stays on. Your real room gets a slow breathing / rippling skin, slow hue-cycling color, light trails
 from your hands and controllers, and drifting kaleidoscope / fractal patterns on walls and surfaces, all driven
-by music from the mic or a song file you pick.
+by the built-in Mesa Nights playlist, or music from the mic or a song file you pick.
 
 **Live:** https://azweezey.github.io/trip-visuals/
 
@@ -12,7 +12,7 @@ by music from the mic or a song file you pick.
 ## How to try it
 1. In the Quest Browser open https://azweezey.github.io/trip-visuals/
 2. Read the photosensitivity warning and tap **I understand, start**.
-3. Pick music: **use mic** (play music in the room) or **pick a song** (a local file, your own tracks only).
+3. Music: the **Mesa Nights** playlist is selected by default. Press **play**, or enter first and press **play** on the headset panel. You can also choose **use mic** (play music in the room) or **pick a song** (a local file, your own tracks only).
 4. Tap **enter mixed reality**. Look around your room.
 5. Use the control panel that floats low in front of you. **CALM** fades everything back to plain passthrough in about a second.
 
@@ -23,12 +23,44 @@ The 2D page and the in-headset panel have the same controls.
 |---|---|
 | intensity slider (− / + in XR) | strength of all effects, starts at 25% |
 | **CALM** | one tap fades every effect to plain passthrough in about 1 s; tap again to bring them back slowly |
-| mic / song | audio source: microphone, or a local audio file (pause / play in XR once a song is loaded) |
+| Mesa Nights / mic / file | audio source: built-in Mesa Nights playlist (default), microphone, or a local audio file (pause / play in XR once a song is loaded) |
+| previous / play-pause / next | control the Mesa Nights playlist; the next song starts automatically when one ends, and the list starts over after the last song |
 | breathe, color, trails, kaleido | toggle each effect |
 | panel: front / wrist | XR only: keep the panel floating low in front, or put it on your left wrist |
 | try camera warp | optional: asks for camera permission and warps the real camera image (see limits) |
 
 In XR, point a controller at the panel and pull the **trigger**, or **pinch** with your hand (ray or fingertip touch).
+
+## Mesa Nights playlist
+27 of Josh's own Mesa Nights songs. The files are listed in `public/audio/tracks.json`. Songs stream only after a tap on play, previous, next or Mesa Nights, and they are not precached by a service worker. Total audio size is about 84 MB.
+
+1. 2AM in Your Headlights — `audio/2am-in-your-headlights.mp3`
+2. 2AM in Your Passenger Seat (Edit) — `audio/2am-in-your-passenger-seat-edit.mp3`
+3. 2AM on Your Side — `audio/2am-on-your-side.mp3`
+4. Always Here Mama — `audio/always-here-mama.mp3`
+5. Backyard Smoke Rings — `audio/backyard-smoke-rings.mp3`
+6. Blood on Their Hands — `audio/blood-on-their-hands.mp3`
+7. Blue Check Tears — `audio/blue-check-tears.mp3`
+8. Don’t Check My Story — `audio/dont-check-my-story.mp3`
+9. Floor Don’t Know — `audio/floor-dont-know.mp3`
+10. Hands of My Mother — `audio/hands-of-my-mother.mp3`
+11. Lillianna — `audio/lillianna.mp3`
+12. Lowkey Only You (Remix) — `audio/lowkey-only-you-remix.mp3`
+13. Midnight Clouds — `audio/midnight-clouds.mp3`
+14. Passenger Princess — `audio/passenger-princess.mp3`
+15. Pretty in Pieces — `audio/pretty-in-pieces.mp3`
+16. Room Ghost — `audio/room-ghost.mp3`
+17. Smoke and Smiles — `audio/smoke-and-smiles.mp3`
+18. Two Cars Red Light — `audio/two-cars-red-light.mp3`
+19. Unpack Her Bag — `audio/unpack-her-bag.mp3`
+20. Velvet Echoes — `audio/velvet-echoes.mp3`
+21. Barbie Is a Bitch — `audio/barbie-is-a-bitch.mp3`
+22. Choosin' Arizona — `audio/choosin-arizona.mp3`
+23. Desert Heat — `audio/desert-heat.mp3`
+24. Monsoon Heat — `audio/monsoon-heat.mp3`
+25. No Snow in Phoenix — `audio/no-snow-in-phoenix.mp3`
+26. Say It Anyway — `audio/say-it-anyway.mp3`
+27. Show Me on the Floor — `audio/show-me-on-the-floor.mp3`
 
 ## How the visuals work
 - **Layer (a), always on:** translucent shader skins over detected room surfaces. It uses the `mesh-detection` room mesh
@@ -49,19 +81,19 @@ In XR, point a controller at the panel and pull the **trigger**, or **pinch** wi
 - No strobing or flashing: audio bands are smoothed (about 120 ms attack, 400 ms release), beat energy decays over ~0.45 s,
   hue cycles over roughly a minute, breathing is ~0.1 Hz, and overlay opacity is capped (≤ ~0.45).
 - Intensity starts at 25%. CALM fades to plain passthrough within about a second.
-- No forced camera movement. Unlit shaders, a handful of draw calls, small textures (768×512 panel, 640×480 camera feedback).
+- No forced camera movement. Unlit shaders, a handful of draw calls, small textures (768×660 panel, 640×480 camera feedback).
 
 ## Limits / known gaps
 - Only a person in the Quest 3 can confirm passthrough, surface detection, hand input and the camera warp. Not yet headset-tested.
 - Whether the Quest 3 browser grants `mesh-detection` / `plane-detection` decides between mesh, planes and dome mode.
 - Camera warp (layer b) is unaligned with the eyes and depends on camera permission on the headset.
-- Songs can only be picked on the 2D page before entering XR (the XR panel can pause / play it).
+- The built-in Mesa Nights playlist works entirely inside XR. An extra local audio file still has to be picked on the 2D page before entering XR (the XR panel can pause / play it).
 - Quest 2 passthrough is grayscale; the app is designed for Quest 3 / 3S.
 
 ## What's next
 - Josh tries it on the Quest 3 and reports: passthrough visible? surfaces covered? reacts to music? CALM works? camera warp?
 - Tune alignment of the camera warp if the Quest grants camera access (per-eye offsets).
-- Let the XR panel open the song picker directly if the Quest Browser allows it.
+- Confirm playlist playback in the Quest 3 headset.
 
 ## Develop
 ```
@@ -75,4 +107,4 @@ Deploy: push the contents of `dist-local/` to the `gh-pages` branch.
 
 ## Credits
 - [three.js](https://threejs.org/) (MIT). Plane handling follows the approach in three.js `XRPlanes` (MIT).
-- Built from scratch for this app; no other third-party code. No audio is bundled.
+- Built from scratch for this app; no other third-party code. Mesa Nights songs are Josh's own music (Mesa Nights Productions); all rights reserved.

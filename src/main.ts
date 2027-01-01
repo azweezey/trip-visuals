@@ -242,13 +242,13 @@ for (let i = 0; i < 2; i++) {
 }
 
 // ---------- control panel (canvas texture) ----------
-const PW = 768, PH = 512;
+const PW = 768, PH = 660;
 const panelCanvas = document.createElement('canvas');
 panelCanvas.width = PW; panelCanvas.height = PH;
 const pctx = panelCanvas.getContext('2d')!;
 const panelTex = new THREE.CanvasTexture(panelCanvas);
 panelTex.colorSpace = THREE.SRGBColorSpace;
-const PANEL_W = 0.36, PANEL_H = PANEL_W * PH / PW;
+const PANEL_W = 0.44, PANEL_H = PANEL_W * PH / PW;
 const panel = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), new THREE.MeshBasicMaterial({ map: panelTex, transparent: true }));
 panel.renderOrder = 10;
 scene.add(panel);
@@ -263,17 +263,21 @@ panel.add(cursor);
 
 interface PButton { id: string; x: number; y: number; w: number; h: number; label: () => string; kind: 'calm' | 'toggle' | 'btn'; on?: () => boolean; act: () => void; }
 const buttons: PButton[] = [
-  { id: 'calm', x: 24, y: 84, w: 720, h: 96, label: () => (settings.calm ? 'CALM (on) · tap to resume' : 'CALM'), kind: 'calm', act: () => setCalm(!settings.calm) },
-  { id: 'minus', x: 24, y: 196, w: 110, h: 80, label: () => '−', kind: 'btn', act: () => setIntensity(settings.intensity - 0.1) },
-  { id: 'slider', x: 146, y: 196, w: 476, h: 80, label: () => '', kind: 'btn', act: () => {} },
-  { id: 'plus', x: 634, y: 196, w: 110, h: 80, label: () => '+', kind: 'btn', act: () => setIntensity(settings.intensity + 0.1) },
-  { id: 'mic', x: 24, y: 292, w: 230, h: 80, label: () => 'mic', kind: 'toggle', on: () => audio.kind === 'mic', act: () => { void startMic(); } },
-  { id: 'file', x: 268, y: 292, w: 230, h: 80, label: () => (audio.kind === 'file' ? (audio.playing ? 'pause song' : 'play song') : 'song'), kind: 'toggle', on: () => audio.kind === 'file', act: () => { if (audio.kind === 'file') { audio.togglePlay(); } else { setStatus('pick a song on the 2D page before entering'); } syncUi(); } },
-  { id: 'place', x: 512, y: 292, w: 232, h: 80, label: () => (wristToggle ? 'panel: wrist' : 'panel: front'), kind: 'btn', act: () => { wristToggle = !wristToggle; } },
-  { id: 'breathe', x: 24, y: 388, w: 172, h: 84, label: () => 'breathe', kind: 'toggle', on: () => settings.fx.breathe, act: () => toggleFx('breathe') },
-  { id: 'color', x: 206, y: 388, w: 172, h: 84, label: () => 'color', kind: 'toggle', on: () => settings.fx.color, act: () => toggleFx('color') },
-  { id: 'trails', x: 388, y: 388, w: 172, h: 84, label: () => 'trails', kind: 'toggle', on: () => settings.fx.trails, act: () => toggleFx('trails') },
-  { id: 'kaleido', x: 570, y: 388, w: 174, h: 84, label: () => 'kaleido', kind: 'toggle', on: () => settings.fx.kaleido, act: () => toggleFx('kaleido') },
+  { id: 'calm', x: 24, y: 72, w: 720, h: 88, label: () => (settings.calm ? 'CALM (on) · tap to resume' : 'CALM'), kind: 'calm', act: () => setCalm(!settings.calm) },
+  { id: 'minus', x: 24, y: 172, w: 110, h: 76, label: () => '−', kind: 'btn', act: () => setIntensity(settings.intensity - 0.1) },
+  { id: 'slider', x: 146, y: 172, w: 476, h: 76, label: () => '', kind: 'btn', act: () => {} },
+  { id: 'plus', x: 634, y: 172, w: 110, h: 76, label: () => '+', kind: 'btn', act: () => setIntensity(settings.intensity + 0.1) },
+  { id: 'playlist', x: 24, y: 260, w: 238, h: 76, label: () => 'Mesa Nights', kind: 'toggle', on: () => audio.kind === 'playlist', act: () => { void audio.selectPlaylist(); } },
+  { id: 'mic', x: 272, y: 260, w: 120, h: 76, label: () => 'mic', kind: 'toggle', on: () => audio.kind === 'mic', act: () => { void startMic(); } },
+  { id: 'file', x: 402, y: 260, w: 150, h: 76, label: () => (audio.kind === 'file' ? (audio.playing ? 'pause file' : 'play file') : 'file'), kind: 'toggle', on: () => audio.kind === 'file', act: () => { if (audio.kind === 'file') { audio.togglePlay(); } else { setStatus('pick a song on the 2D page before entering'); } syncUi(); } },
+  { id: 'place', x: 562, y: 260, w: 182, h: 76, label: () => (wristToggle ? 'panel: wrist' : 'panel: front'), kind: 'btn', act: () => { wristToggle = !wristToggle; } },
+  { id: 'prev', x: 24, y: 440, w: 226, h: 100, label: () => '← previous', kind: 'btn', act: () => { void audio.stepPlaylist(-1); } },
+  { id: 'listPlay', x: 262, y: 440, w: 244, h: 100, label: () => (audio.kind === 'playlist' && audio.playing ? '❚❚ pause' : '▶ play'), kind: 'btn', act: () => { void audio.togglePlaylist(); } },
+  { id: 'next', x: 518, y: 440, w: 226, h: 100, label: () => 'next →', kind: 'btn', act: () => { void audio.stepPlaylist(1); } },
+  { id: 'breathe', x: 24, y: 554, w: 172, h: 84, label: () => 'breathe', kind: 'toggle', on: () => settings.fx.breathe, act: () => toggleFx('breathe') },
+  { id: 'color', x: 206, y: 554, w: 172, h: 84, label: () => 'color', kind: 'toggle', on: () => settings.fx.color, act: () => toggleFx('color') },
+  { id: 'trails', x: 388, y: 554, w: 172, h: 84, label: () => 'trails', kind: 'toggle', on: () => settings.fx.trails, act: () => toggleFx('trails') },
+  { id: 'kaleido', x: 570, y: 554, w: 174, h: 84, label: () => 'kaleido', kind: 'toggle', on: () => settings.fx.kaleido, act: () => toggleFx('kaleido') },
 ];
 
 function rr(x: number, y: number, w: number, h: number, r: number) {
@@ -281,6 +285,15 @@ function rr(x: number, y: number, w: number, h: number, r: number) {
   pctx.moveTo(x + r, y); pctx.arcTo(x + w, y, x + w, y + h, r); pctx.arcTo(x + w, y + h, x, y + h, r);
   pctx.arcTo(x, y + h, x, y, r); pctx.arcTo(x, y, x + w, y, r); pctx.closePath();
 }
+function trackCounter(): string {
+  if (!audio.tracks.length) return 'Mesa Nights playlist';
+  return 'Mesa Nights · ' + (audio.trackIndex + 1) + ' / ' + audio.tracks.length;
+}
+function trackTitle(): string {
+  if (audio.currentTrack) return audio.currentTrack.title;
+  return audio.playlistError ? 'playlist unavailable' : 'loading playlist…';
+}
+
 let hoverId = '';
 function drawPanel() {
   const c = pctx;
@@ -295,22 +308,35 @@ function drawPanel() {
     const hov = hoverId === b.id;
     if (b.id === 'slider') {
       // intensity bar
-      rr(b.x, b.y + 22, b.w, 36, 18); c.fillStyle = '#2a1f4a'; c.fill();
-      rr(b.x, b.y + 22, Math.max(36, b.w * settings.intensity), 36, 18); c.fillStyle = '#b77bff'; c.fill();
+      rr(b.x, b.y + 20, b.w, 36, 18); c.fillStyle = '#2a1f4a'; c.fill();
+      rr(b.x, b.y + 20, Math.max(36, b.w * settings.intensity), 36, 18); c.fillStyle = '#b77bff'; c.fill();
       c.fillStyle = '#ffffff'; c.font = 'bold 26px system-ui, sans-serif'; c.textAlign = 'center';
-      c.fillText('intensity ' + Math.round(settings.intensity * 100) + '%', b.x + b.w / 2, b.y + 40);
+      c.fillText('intensity ' + Math.round(settings.intensity * 100) + '%', b.x + b.w / 2, b.y + 38);
       continue;
     }
     const on = b.on ? b.on() : false;
     rr(b.x, b.y, b.w, b.h, 18);
-    c.fillStyle = b.kind === 'calm' ? (settings.calm ? '#1d9a80' : '#0f6b5a') : on ? '#4a2f8f' : '#261a45';
+    c.fillStyle = b.kind === 'calm' ? (settings.calm ? '#1d9a80' : '#0f6b5a') : (on || b.id === 'listPlay') ? '#4a2f8f' : '#261a45';
     c.fill();
     c.lineWidth = hov ? 6 : 3; c.strokeStyle = b.kind === 'calm' ? '#7dffd8' : hov ? '#ffffff' : '#8d74e6'; c.stroke();
     c.fillStyle = '#ffffff';
     c.font = b.kind === 'calm' ? 'bold 52px system-ui, sans-serif' : 'bold 30px system-ui, sans-serif';
     c.textAlign = 'center';
-    c.fillText(b.label() + (b.kind === 'toggle' && on ? ' ✓' : ''), b.x + b.w / 2, b.y + b.h / 2 + 2);
+    const text = b.label() + (b.kind === 'toggle' && on ? ' ✓' : '');
+    let size = b.kind === 'calm' ? 52 : 30;
+    while (size > 18 && c.measureText(text).width > b.w - 20) { size--; c.font = 'bold ' + size + 'px system-ui, sans-serif'; }
+    c.fillText(text, b.x + b.w / 2, b.y + b.h / 2 + 2);
   }
+  // The song title has its own row, separate from every button.
+  rr(24, 348, 720, 80, 16); c.fillStyle = '#0f0a1d'; c.fill();
+  c.fillStyle = '#cdbef7'; c.font = '20px system-ui, sans-serif'; c.textAlign = 'center';
+  c.fillText(trackCounter(), PW / 2, 363);
+  c.fillStyle = '#ffffff';
+  const title = trackTitle();
+  let titleSize = 32;
+  c.font = 'bold ' + titleSize + 'px system-ui, sans-serif';
+  while (titleSize > 18 && c.measureText(title).width > 688) { titleSize--; c.font = 'bold ' + titleSize + 'px system-ui, sans-serif'; }
+  c.fillText(title, PW / 2, 401);
   // status line under title, right side already used; small audio status at left under title
   c.fillStyle = '#cdbef7'; c.font = '22px system-ui, sans-serif'; c.textAlign = 'left';
   panelTex.needsUpdate = true;
@@ -466,18 +492,33 @@ function syncUi() {
     const id = 'fx' + k[0].toUpperCase() + k.slice(1);
     $(id).classList.toggle('on', settings.fx[k]);
   }
+  const isList = audio.kind === 'playlist';
   $('mic').classList.toggle('on', audio.kind === 'mic');
+  $('playlist').classList.toggle('on', isList);
+  $('playlist').setAttribute('aria-pressed', String(isList));
+  $('trackCount').textContent = trackCounter();
+  $('trackTitle').textContent = trackTitle();
+  for (const id of ['prev', 'listPlay', 'next']) ($(id) as HTMLButtonElement).disabled = !accepted || audio.tracks.length === 0;
+  $('listPlay').textContent = isList && audio.playing ? '❚❚ pause' : '▶ play';
   const pp = $('playpause') as HTMLButtonElement;
   pp.disabled = audio.kind !== 'file';
-  pp.textContent = audio.playing ? 'pause' : 'play';
+  pp.textContent = audio.kind === 'file' && audio.playing ? 'pause file' : 'play file';
+  pp.classList.toggle('hidden', audio.kind !== 'file');
   drawPanel();
 }
+audio.onChange = () => { setStatus(audio.status); syncUi(); };
+$('playlist').addEventListener('click', () => { if (accepted) void audio.selectPlaylist(); });
+$('listPlay').addEventListener('click', () => { if (accepted) void audio.togglePlaylist(); });
+$('prev').addEventListener('click', () => { if (accepted) void audio.stepPlaylist(-1); });
+$('next').addEventListener('click', () => { if (accepted) void audio.stepPlaylist(1); });
+void audio.loadPlaylist();
 
 $('accept').addEventListener('click', () => {
   accepted = true;
   gate.classList.add('hidden');
   page.classList.remove('hidden');
   calmFloat.classList.remove('hidden');
+  syncUi();
   void setupEnterButton();
 });
 ($('intensity') as HTMLInputElement).addEventListener('input', (e) => setIntensity(Number((e.target as HTMLInputElement).value) / 100));
@@ -514,6 +555,7 @@ async function setupEnterButton() {
   btn.onclick = () => { void enterXR(ar); };
 }
 async function enterXR(preferAR: boolean) {
+  audio.unlock();
   let session: XRSession | null = null;
   if (preferAR) {
     const init: XRSessionInit = { optionalFeatures: AR_OPTIONAL };
@@ -726,5 +768,11 @@ dome.visible = true;
   }),
   setIntensity, setCalm, toggleFx, startCamera, startMic,
   drawPanelCanvas: () => panelCanvas.toDataURL(),
+  panelButtons: () => buttons.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
+  pressPanel: (id: string) => { const b = buttons.find((x) => x.id === id); if (b && accepted) b.act(); drawPanel(); },
+  playlist: () => ({ count: audio.tracks.length, index: audio.trackIndex, title: audio.currentTrack?.title || '', playing: audio.playing,
+    src: audio.playlistElement?.currentSrc || audio.playlistElement?.src || '', time: audio.playlistElement?.currentTime || 0,
+    paused: audio.playlistElement ? audio.playlistElement.paused : true, duration: audio.playlistElement?.duration || 0 }),
+  seekPlaylistEnd: () => { const el = audio.playlistElement; if (el && Number.isFinite(el.duration)) el.currentTime = Math.max(0, el.duration - 0.4); },
   connectTestNode: (n: AudioNode) => audio.connectTestNode(n),
 };

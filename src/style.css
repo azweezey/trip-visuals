@@ -36,3 +36,16 @@ input[type=range] { width: 100%; height: 44px; accent-color: #c07bff; }
 .meters span { font-size: 14px; color: #b9a9ea; }
 .meters i { display: block; height: 8px; margin-top: 4px; width: 0%; background: linear-gradient(90deg, #6ef0c8, #d36bff); border-radius: 4px; transition: width .15s linear; }
 .hint { color: #b9a9ea; font-size: 15px; line-height: 1.4; margin: 14px 0 0; }
+
+#page { align-items: flex-start; }
+#page .card { margin: auto; }
+.sources { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.sources .btn { flex: 1 1 auto; }
+#mic.on, #playlist.on { background: #4a2f8f; border-color: #d9c6ff; }
+#mic.on::after, #playlist.on::after { content: " ✓"; }
+.player { background: #0f0a1d; border: 1px solid #6d4bd8; border-radius: 14px; padding: 14px; }
+.track-count { color: #cdbef7; font-size: 15px; margin-bottom: 4px; }
+.track-title { font-size: 24px; font-weight: 700; line-height: 1.3; color: #fff; overflow-wrap: anywhere; margin-bottom: 12px; }
+.transport { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 10px; }
+.transport .btn { min-height: 64px; margin: 0; padding: 10px 6px; font-size: 20px; }
+@media (max-width: 1000px) { #page { padding-bottom: 100px; } }

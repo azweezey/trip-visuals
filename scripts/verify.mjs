@@ -174,6 +174,126 @@ const state = (page) => page.evaluate(() => window.__trip.state());
   check('0 console errors / failed requests on load and use', errors.length === 0, errors.join(' | '));
 }
 
+// 9b. Mesa Nights playlist
+{
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 1200 }, permissions: ['microphone', 'camera'] });
+  const page = await ctx.newPage();
+  const errors = [], audioRequests = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  page.on('response', (r) => { if (r.status() >= 400) errors.push('HTTP ' + r.status() + ' ' + r.url()); });
+  page.on('request', (r) => { if (/\.mp3(?:\?|$)/.test(r.url())) audioRequests.push(r.url()); });
+  await page.goto(url, { waitUntil: 'load' });
+  await page.waitForFunction(() => window.__trip?.playlist().count > 0);
+  const list = await (await page.request.get(new URL('audio/tracks.json', url).href)).json();
+  const pl = () => page.evaluate(() => window.__trip.playlist());
+  let p = await pl();
+  let s = await state(page);
+  check('Mesa Nights playlist loads and is the default source', list.length === 27 && p.count === list.length && s.audio.kind === 'playlist' && p.title === list[0].title,
+    p.count + ' tracks, first: ' + p.title);
+  await page.click('#accept');
+  await page.waitForTimeout(800);
+  check('no song is requested or played before a play tap', audioRequests.length === 0 && (await pl()).paused, audioRequests.length + ' audio requests');
+  check('2D page shows the current track title', (await page.textContent('#trackTitle')) === list[0].title);
+
+  await page.click('#listPlay');
+  await page.waitForFunction(() => window.__trip.playlist().time > 0.2, null, { timeout: 15000 }).catch(() => {});
+  // Move into the song in case the intro is quiet, but without ending it.
+  await page.evaluate(async () => {
+    const t = window.__trip;
+    for (let i = 0; i < 12; i++) {
+      if (t.state().audio.bands.level > 0.03) break;
+      await new Promise((r) => setTimeout(r, 250));
+      if (i === 5 && t.audio.playlistElement) t.audio.playlistElement.currentTime = 20;
+    }
+  });
+  await page.waitForTimeout(800);
+  p = await pl(); s = await state(page);
+  check('playlist play streams the track and drives audio bands', !p.paused && p.playing && p.time > 0 && p.src.endsWith(list[0].file) && (s.audio.bands.bass + s.audio.bands.mid + s.audio.bands.high) > 0.03,
+    'time=' + p.time.toFixed(2) + ' ' + JSON.stringify(s.audio.bands));
+  await page.screenshot({ path: path.join(proofDir, tag + '-4-playlist.png') });
+
+  await page.click('#listPlay');
+  await page.waitForTimeout(200);
+  check('playlist pause button pauses', (await pl()).paused && !(await pl()).playing);
+  await page.click('#listPlay');
+  await page.waitForFunction(() => !window.__trip.playlist().paused, null, { timeout: 10000 }).catch(() => {});
+  check('playlist play button resumes', !(await pl()).paused && (await pl()).index === 0);
+
+  await page.click('#next');
+  await page.waitForFunction(() => { const q = window.__trip.playlist(); return q.index === 1 && !q.paused && q.src.endsWith(window.__trip.audio.tracks[1].file); }, null, { timeout: 10000 }).catch(() => {});
+  p = await pl();
+  check('playlist next plays the next track', p.index === 1 && !p.paused && p.src.endsWith(list[1].file) && (await page.textContent('#trackTitle')) === list[1].title, p.title);
+  await page.click('#prev');
+  await page.waitForFunction(() => { const q = window.__trip.playlist(); return q.index === 0 && !q.paused && q.src.endsWith(window.__trip.audio.tracks[0].file); }, null, { timeout: 10000 }).catch(() => {});
+  p = await pl();
+  check('playlist prev plays the previous track', p.index === 0 && !p.paused && p.src.endsWith(list[0].file), p.title);
+  await page.click('#prev');
+  await page.waitForFunction((n) => window.__trip.playlist().index === n, list.length - 1, { timeout: 10000 }).catch(() => {});
+  await page.waitForFunction(() => { const q = window.__trip.playlist(); return !q.paused && Number.isFinite(q.duration) && q.duration > 0; }, null, { timeout: 10000 }).catch(() => {});
+  check('playlist prev wraps to the last track', (await pl()).index === list.length - 1);
+
+  await page.evaluate(() => window.__trip.seekPlaylistEnd());
+  await page.waitForFunction(() => { const q = window.__trip.playlist(); return q.index === 0 && !q.paused && q.time > 0; }, null, { timeout: 15000 }).catch(() => {});
+  p = await pl();
+  check('playlist auto-advances when a track ends (wraps to first)', p.index === 0 && !p.paused && p.playing, p.title + ' index ' + p.index);
+
+  // Headset panel actions (same actions the controller trigger / hand pinch run)
+  await page.evaluate(() => window.__trip.pressPanel('calm'));
+  await page.waitForTimeout(1100);
+  s = await state(page);
+  check('CALM still fades effects while playlist music is selected', s.calm && s.calmFade < 0.05 && s.intensity === 0.25, 'calmFade=' + s.calmFade.toFixed(3));
+  await page.evaluate(() => window.__trip.pressPanel('calm'));
+  await page.evaluate(() => window.__trip.pressPanel('listPlay'));
+  check('XR panel pause pauses the playlist', (await pl()).paused);
+  await page.evaluate(() => window.__trip.pressPanel('next'));
+  await page.waitForFunction(() => { const q = window.__trip.playlist(); return q.index === 1 && !q.paused && q.src.endsWith(window.__trip.audio.tracks[1].file); }, null, { timeout: 10000 }).catch(() => {});
+  check('XR panel next plays the next track', (await pl()).index === 1 && !(await pl()).paused);
+  await page.evaluate(() => window.__trip.pressPanel('prev'));
+  await page.waitForFunction(() => { const q = window.__trip.playlist(); return q.index === 0 && !q.paused && q.src.endsWith(window.__trip.audio.tracks[0].file); }, null, { timeout: 10000 }).catch(() => {});
+  check('XR panel prev plays the previous track', (await pl()).index === 0 && !(await pl()).paused);
+
+  const overlap = await page.evaluate(() => {
+    const bs = window.__trip.panelButtons();
+    const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    const title = { id: 'title', x: 24, y: 348, w: 720, h: 80 };
+    const bad = [];
+    for (let i = 0; i < bs.length; i++) {
+      if (hit(bs[i], title)) bad.push(bs[i].id + '/title');
+      for (let j = i + 1; j < bs.length; j++) if (hit(bs[i], bs[j])) bad.push(bs[i].id + '/' + bs[j].id);
+    }
+    const t = document.getElementById('trackTitle').getBoundingClientRect();
+    for (const id of ['prev', 'listPlay', 'next', 'playlist']) {
+      const r = document.getElementById(id).getBoundingClientRect();
+      if (t.left < r.right && r.left < t.right && t.top < r.bottom && r.top < t.bottom) bad.push('2D ' + id + '/title');
+    }
+    return bad;
+  });
+  check('song title is separate from all buttons on 2D page and XR panel', overlap.length === 0, overlap.join(', '));
+
+  await page.click('#mic');
+  await page.waitForTimeout(500);
+  check('switching to mic pauses the playlist', (await state(page)).audio.kind === 'mic' && (await pl()).paused);
+  await page.click('#playlist');
+  await page.waitForFunction(() => window.__trip.state().audio.kind === 'playlist' && !window.__trip.playlist().paused, null, { timeout: 10000 }).catch(() => {});
+  check('Mesa Nights button switches back to the playlist', (await state(page)).audio.kind === 'playlist' && !(await pl()).paused);
+
+  const cached = await page.evaluate(async () => {
+    let n = 0;
+    if (window.caches) for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (/\.mp3(?:\?|$)/.test(r.url)) n++; }
+    return n;
+  });
+  check('songs are not precached in a service worker cache', cached === 0, String(cached));
+
+  const first = await page.request.get(new URL(list[0].file, url).href, { headers: { Range: 'bytes=0-1023' } });
+  check('first track URL is reachable', first.status() === 200 || first.status() === 206, String(first.status()));
+
+  const d = await page.evaluate(() => window.__trip.drawPanelCanvas());
+  fs.writeFileSync(path.join(proofDir, tag + '-5-xr-playlist.png'), Buffer.from(d.split(',')[1], 'base64'));
+  check('0 console errors during playlist use', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // 10. XR session request: AR available
 {
   const { page, errors } = await open({ ar: true, vr: true });
