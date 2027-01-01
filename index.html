@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0714" />
+  <title>trip visuals · Mesa Nights</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <script type="module" crossorigin src="/trip-visuals/assets/index-LmztBJSj.js"></script>
+  <link rel="stylesheet" crossorigin href="/trip-visuals/assets/index-7ilZVu8m.css">
+</head>
+<body>
+  <div id="app"></div>
+
+  <!-- Photosensitivity warning: must be accepted before anything starts -->
+  <div id="gate" class="overlay">
+    <div class="card">
+      <h1>trip visuals</h1>
+      <p class="sub">mixed reality for Meta Quest · Mesa Nights</p>
+      <div class="warn">
+        <strong>photosensitivity warning</strong>
+        <p>This experience uses moving patterns, color shifts and light trails over your real room.
+        It is built to change slowly, with no strobing, but flashing or moving visuals can still
+        trigger seizures in people with photosensitive epilepsy. Don't use it if you are sensitive
+        to flashing light. Stop right away if you feel dizzy, strange or unwell, and use the big
+        <b>CALM</b> button any time to fade everything back to plain passthrough.</p>
+      </div>
+      <button id="accept" class="big primary">I understand, start</button>
+    </div>
+  </div>
+
+  <!-- 2D control page (same controls as the in-headset panel) -->
+  <div id="page" class="overlay hidden">
+    <div class="card wide">
+      <div class="row head">
+        <h1>trip visuals</h1>
+        <button id="calm2d" class="calm">CALM</button>
+      </div>
+      <p id="status" class="status">ready</p>
+
+      <div class="group">
+        <label for="intensity">intensity <span id="intensityVal">25%</span></label>
+        <input id="intensity" type="range" min="0" max="100" step="1" value="25" />
+      </div>
+
+      <div class="group">
+        <div class="label">music</div>
+        <div class="row">
+          <button id="mic" class="btn">use mic</button>
+          <label class="btn filebtn">pick a song<input id="file" type="file" accept="audio/*" /></label>
+          <button id="playpause" class="btn" disabled>pause</button>
+        </div>
+        <div class="meters">
+          <div><span>bass</span><i id="mBass"></i></div>
+          <div><span>mid</span><i id="mMid"></i></div>
+          <div><span>high</span><i id="mHigh"></i></div>
+          <div><span>beat</span><i id="mBeat"></i></div>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="label">effects</div>
+        <div class="row wrap">
+          <button id="fxBreathe" class="btn toggle on">breathe</button>
+          <button id="fxColor" class="btn toggle on">color</button>
+          <button id="fxTrails" class="btn toggle on">trails</button>
+          <button id="fxKaleido" class="btn toggle on">kaleidoscope</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="label">real room warp (camera)</div>
+        <div class="row">
+          <button id="camBtn" class="btn">try camera warp</button>
+          <span id="camStatus" class="status small">off · using surface overlays</span>
+        </div>
+      </div>
+
+      <button id="enter" class="big primary">enter mixed reality</button>
+      <p class="hint">In the headset, a control panel floats low in front of you, or sits on your left wrist.
+      Point and pull the trigger, or pinch, to use it. Only use songs you own or have the rights to.</p>
+    </div>
+  </div>
+
+  <button id="calmFloat" class="calm floating hidden">CALM</button>
+
+</body>
+</html>
