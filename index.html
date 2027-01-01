@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0714" />
   <title>trip visuals · Mesa Nights</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-  <script type="module" crossorigin src="/trip-visuals/assets/index-LmztBJSj.js"></script>
-  <link rel="stylesheet" crossorigin href="/trip-visuals/assets/index-7ilZVu8m.css">
+  <script type="module" crossorigin src="/trip-visuals/assets/index-Uqdc2Q3-.js"></script>
+  <link rel="stylesheet" crossorigin href="/trip-visuals/assets/index-zT4tvRXF.css">
 </head>
 <body>
   <div id="app"></div>
@@ -45,10 +45,20 @@
 
       <div class="group">
         <div class="label">music</div>
-        <div class="row">
+        <div class="sources">
+          <button id="playlist" class="btn on" aria-pressed="true">Mesa Nights</button>
           <button id="mic" class="btn">use mic</button>
           <label class="btn filebtn">pick a song<input id="file" type="file" accept="audio/*" /></label>
-          <button id="playpause" class="btn" disabled>pause</button>
+          <button id="playpause" class="btn hidden" disabled>pause file</button>
+        </div>
+        <div class="player">
+          <div id="trackCount" class="track-count">Mesa Nights playlist</div>
+          <div id="trackTitle" class="track-title" aria-live="polite">loading playlist…</div>
+          <div class="transport">
+            <button id="prev" class="btn" disabled>← previous</button>
+            <button id="listPlay" class="btn primary" disabled>▶ play</button>
+            <button id="next" class="btn" disabled>next →</button>
+          </div>
         </div>
         <div class="meters">
           <div><span>bass</span><i id="mBass"></i></div>
