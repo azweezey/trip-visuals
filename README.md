@@ -26,6 +26,9 @@ The 2D page and the in-headset panel have the same controls.
 | Mesa Nights / mic / file | audio source: built-in Mesa Nights playlist (default), microphone, or a local audio file (pause / play in XR once a song is loaded) |
 | previous / play-pause / next | control the Mesa Nights playlist; the next song starts automatically when one ends, and the list starts over after the last song |
 | breathe, color, trails, kaleido | toggle each effect |
+| pattern | turns the form-constant patterns on or off |
+| auto, spiral, tunnel, honeycomb, cobweb | pattern picker; auto slowly morphs through all of them |
+| gaze field | optional soft, low-opacity pattern field around where you look (off by default) |
 | panel: front / wrist | XR only: keep the panel floating low in front, or put it on your left wrist |
 | try camera warp | optional: asks for camera permission and warps the real camera image (see limits) |
 
@@ -62,6 +65,29 @@ In XR, point a controller at the panel and pull the **trigger**, or **pinch** wi
 26. Say It Anyway — `audio/say-it-anyway.mp3`
 27. Show Me on the Floor — `audio/show-me-on-the-floor.mp3`
 
+## Form-constant patterns
+Klüver's four form constants are drawn the Bressloff / Ermentrout–Cowan way: simple cortical patterns in log-polar
+coordinates, mapped back through the inverse complex-log (retina to V1) map. Stripes become rings (tunnel), rays (funnel)
+and spirals; rings plus rays make the cobweb; a hexagonal cortical lattice becomes a honeycomb whose cells grow outward.
+Each pattern is centred on a point that slowly wanders across its surface, not on your eyes. Patterns drift with the music
+and morph from one to the next over tens of seconds in auto mode.
+
+- **spiral:** curved arms winding out from the wandering centre.
+- **tunnel:** concentric rings around the centre (with faint rays, since tunnel/funnel is one constant).
+- **honeycomb:** a lattice of cells that are small near the centre and larger farther out.
+- **cobweb:** rings crossed by rays, like a spider web.
+- **auto:** tunnel, funnel (rays), spiral, honeycomb and cobweb, about 16 s each, crossfading over about 6 s.
+
+**Coupled effects:** breathing, hue shift, drift, pattern morph and trail length all follow one shared, smoothed music
+clock (smoothed band energy plus a beat phase that eases toward detected beats), so they move together.
+
+**Tracers:** hand and controller trails keep samples for about 3 s and fade with exponential decay, softer and longer than before.
+
+The science, briefly:
+1. Klüver (1926) described four recurring hallucination patterns: lattice/honeycomb, cobweb, tunnel/funnel and spiral ([Klüver, Mescal Visions and Eidetic Vision](https://doi.org/10.2307/1415187)).
+2. Bressloff, Cowan, Golubitsky, Thomas and Wiener (2001) showed these patterns arise from stripes in V1 seen through the retino-cortical log map ([Phil. Trans. R. Soc. B 356:299](https://doi.org/10.1098/rstb.2000.0769)).
+3. QRI's psychophysics work found visuals look more convincing when effects are coupled, and built tracer/trail effects with gradual decay ([QRI](https://qri.org/)).
+
 ## How the visuals work
 - **Layer (a), always on:** translucent shader skins over detected room surfaces. It uses the `mesh-detection` room mesh
   if the Quest provides it, otherwise `plane-detection` planes (walls, floor, table, etc.). The skin is displaced
@@ -81,7 +107,7 @@ In XR, point a controller at the panel and pull the **trigger**, or **pinch** wi
 - No strobing or flashing: audio bands are smoothed (about 120 ms attack, 400 ms release), beat energy decays over ~0.45 s,
   hue cycles over roughly a minute, breathing is ~0.1 Hz, and overlay opacity is capped (≤ ~0.45).
 - Intensity starts at 25%. CALM fades to plain passthrough within about a second.
-- No forced camera movement. Unlit shaders, a handful of draw calls, small textures (768×660 panel, 640×480 camera feedback).
+- No forced camera movement. Unlit shaders, a handful of draw calls, small textures (768×850 panel, 640×480 camera feedback).
 
 ## Limits / known gaps
 - Only a person in the Quest 3 can confirm passthrough, surface detection, hand input and the camera warp. Not yet headset-tested.
@@ -106,5 +132,5 @@ node scripts/verify.mjs https://azweezey.github.io/trip-visuals/ live
 Deploy: push the contents of `dist-local/` to the `gh-pages` branch.
 
 ## Credits
-- [three.js](https://threejs.org/) (MIT). Plane handling follows the approach in three.js `XRPlanes` (MIT).
+- [three.js](https://threejs.org/) (MIT). Form-constant and tracer shaders were written for this app; no code was borrowed from liquid-shape-distortions, psychedelia-studio or ENTHEA. Plane handling follows the approach in three.js `XRPlanes` (MIT).
 - Built from scratch for this app; no other third-party code. Mesa Nights songs are Josh's own music (Mesa Nights Productions); all rights reserved.

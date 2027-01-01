@@ -294,6 +294,89 @@ const state = (page) => page.evaluate(() => window.__trip.state());
   await ctx.close();
 }
 
+// 9c. form-constant patterns
+{
+  const { page, errors } = await open();
+  await page.click('#accept');
+  await page.waitForTimeout(1200);
+  const st = () => state(page);
+  let s = await st();
+  check('pattern starts on, auto-cycle, gaze field off', s.fx.pattern === true && s.pattern === 'auto' && s.fx.gaze === false, JSON.stringify({ pattern: s.pattern, fx: s.fx }));
+  check('pattern toggle and picker shown on the 2D page', await page.isVisible('#fxPattern') && await page.isVisible('#patSpiral') && await page.isVisible('#patCobweb'));
+  for (const m of ['spiral', 'tunnel', 'honeycomb', 'cobweb']) {
+    await page.click('#pat' + m[0].toUpperCase() + m.slice(1));
+    await page.waitForTimeout(6500);
+    s = await st();
+    const w = s.weights;
+    const ok = m === 'tunnel' ? s.dominant === 'tunnel' : s.dominant === m;
+    const cls = await page.getAttribute('#pat' + m[0].toUpperCase() + m.slice(1), 'class');
+    check('picker ' + m + ' morphs to that pattern', ok && (cls || '').split(' ').includes('on'), 'dominant ' + s.dominant + ' ' + JSON.stringify(w));
+  }
+  await page.evaluate(() => window.__trip.pressPanel('pSpiral'));
+  await page.waitForTimeout(6500);
+  s = await st();
+  check('XR panel picker selects spiral', s.pattern === 'spiral' && s.dominant === 'spiral', s.dominant);
+  await page.evaluate(() => window.__trip.pressPanel('gaze'));
+  await page.waitForTimeout(2500);
+  s = await st();
+  check('XR panel gaze field toggle turns the gaze field on', s.fx.gaze === true && s.gazeLevel > 0.9, 'gazeLevel ' + s.gazeLevel.toFixed(2));
+  await page.click('#fxPattern');
+  await page.waitForTimeout(3000);
+  s = await st();
+  check('pattern toggle turns patterns and gaze field off', s.fx.pattern === false && s.patternLevel < 0.05 && s.gazeLevel < 0.05, 'patternLevel ' + s.patternLevel.toFixed(3));
+  await page.click('#patAuto');
+  await page.waitForTimeout(500);
+  s = await st();
+  check('picking a pattern turns patterns back on, auto selected', s.fx.pattern === true && s.pattern === 'auto');
+
+  // shared music clock: hue and drift advance, swell stays slow
+  const c0 = (await st()).clock;
+  await page.waitForTimeout(2000);
+  const c1 = (await st()).clock;
+  check('shared music clock advances drift and hue together', c1.musicClock > c0.musicClock && c1.huePhase !== c0.huePhase, 'clock ' + c0.musicClock.toFixed(2) + ' -> ' + c1.musicClock.toFixed(2));
+
+  // luminance: sample the canvas over time at default 25% and make sure brightness never jumps fast
+  await page.evaluate(() => { window.__trip.setIntensity(0.25); window.__trip.setPanelVisible(false); document.getElementById('page').classList.add('hidden'); document.getElementById('calmFloat').classList.add('hidden'); });
+  const lum = [];
+  for (let i = 0; i < 16; i++) {
+    const buf = await page.screenshot({ type: 'png' });
+    lum.push(buf);
+    await page.waitForTimeout(250);
+  }
+  // decode via the browser
+  const means = await page.evaluate(async (arr) => {
+    const out = [];
+    for (const b64 of arr) {
+      const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
+      const c = document.createElement('canvas'); c.width = 160; c.height = 120;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0, 160, 120);
+      const d = g.getImageData(0, 0, 160, 120).data;
+      let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      out.push(sum / (d.length / 4) / 255);
+    }
+    return out;
+  }, lum.map((b) => b.toString('base64')));
+  let maxStep = 0;
+  for (let i = 1; i < means.length; i++) maxStep = Math.max(maxStep, Math.abs(means[i] - means[i - 1]));
+  const range = Math.max(...means) - Math.min(...means);
+  check('full-field brightness changes slowly at 25% (no flashing)', maxStep < 0.03 && range < 0.08, 'max change per 250 ms ' + maxStep.toFixed(4) + ', range ' + range.toFixed(4));
+
+  await page.evaluate(() => window.__trip.setCalm(true));
+  await page.waitForTimeout(1100);
+  s = await st();
+  const calmShot = await page.screenshot();
+  const calmMean = await page.evaluate(async (b64) => {
+    const img = new Image(); img.src = 'data:image/png;base64,' + b64; await img.decode();
+    const c = document.createElement('canvas'); c.width = 160; c.height = 120;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0, 160, 120);
+    const d = g.getImageData(0, 0, 160, 120).data;
+    let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    return sum / (d.length / 4) / 255;
+  }, calmShot.toString('base64'));
+  check('CALM still clears patterns within about 1 s', s.calm && s.calmFade < 0.05 && s.effIntensity < 0.02, 'calmFade ' + s.calmFade.toFixed(3) + ', effective intensity ' + s.effIntensity.toFixed(3) + ', mean brightness ' + calmMean.toFixed(3));
+  check('0 console errors during pattern use', errors.length === 0, errors.join(' | '));
+}
+
 // 10. XR session request: AR available
 {
   const { page, errors } = await open({ ar: true, vr: true });

@@ -49,3 +49,5 @@ input[type=range] { width: 100%; height: 44px; accent-color: #c07bff; }
 .transport { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 10px; }
 .transport .btn { min-height: 64px; margin: 0; padding: 10px 6px; font-size: 20px; }
 @media (max-width: 1000px) { #page { padding-bottom: 100px; } }
+.sub-label { margin-top: 14px; font-size: 16px; color: #cdbef7; }
+.patterns .btn { flex: 1 1 90px; min-height: 60px; }

@@ -1,15 +1,18 @@
 import * as THREE from 'three';
 import { AudioEngine, smooth, type Bands } from './audio';
-import { SKIN_VERT, SKIN_FRAG, DOME_VERT, DOME_FRAG, TRAIL_VERT, TRAIL_FRAG, CAM_VERT, CAM_FRAG } from './shaders';
+import { SKIN_VERT, SKIN_FRAG, DOME_VERT, DOME_FRAG, TRAIL_VERT, TRAIL_FRAG, CAM_VERT, CAM_FRAG, GAZE_VERT, GAZE_FRAG } from './shaders';
 
 // ---------- audio ----------
 const audio = new AudioEngine();
 
 // ---------- settings ----------
-type FxKey = 'breathe' | 'color' | 'trails' | 'kaleido';
+type FxKey = 'breathe' | 'color' | 'trails' | 'kaleido' | 'pattern' | 'gaze';
+type PatternMode = 'auto' | 'spiral' | 'tunnel' | 'honeycomb' | 'cobweb';
+const PATTERN_MODES: PatternMode[] = ['auto', 'spiral', 'tunnel', 'honeycomb', 'cobweb'];
 const settings = {
   intensity: 0.25,
-  fx: { breathe: true, color: true, trails: true, kaleido: true } as Record<FxKey, boolean>,
+  fx: { breathe: true, color: true, trails: true, kaleido: true, pattern: true, gaze: false } as Record<FxKey, boolean>,
+  pattern: 'auto' as PatternMode,
   calm: false,
 };
 let calmFade = 1; // 1 = full effects, 0 = plain passthrough
@@ -48,10 +51,19 @@ const U = {
   uBass: { value: 0 },
   uMid: { value: 0 },
   uHigh: { value: 0 },
+  uDrift: { value: 0 },
+  uSwell: { value: 0 },
+  uSpin: { value: 0 },
+  uPatternOn: { value: 1 },
+  uWTunnel: { value: 1 },
+  uWFunnel: { value: 0 },
+  uWSpiral: { value: 0 },
+  uWHoney: { value: 0 },
+  uWCobweb: { value: 0 },
 };
 const skinMat = (edgeFade: number) => new THREE.ShaderMaterial({
   vertexShader: SKIN_VERT, fragmentShader: SKIN_FRAG,
-  uniforms: { ...THREE.UniformsUtils.clone(U), uEdgeFade: { value: edgeFade } },
+  uniforms: { ...THREE.UniformsUtils.clone(U), uEdgeFade: { value: edgeFade }, uCentre: { value: new THREE.Vector3() } },
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
   blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
 });
@@ -60,7 +72,7 @@ const meshMat = skinMat(0);
 
 // fallback dome
 const domeMat = new THREE.ShaderMaterial({
-  vertexShader: DOME_VERT, fragmentShader: DOME_FRAG, uniforms: THREE.UniformsUtils.clone(U),
+  vertexShader: DOME_VERT, fragmentShader: DOME_FRAG, uniforms: { ...THREE.UniformsUtils.clone(U), uDomeCentre: { value: new THREE.Vector2() } },
   transparent: true, depthWrite: false, side: THREE.BackSide,
   blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
 });
@@ -68,6 +80,22 @@ const dome = new THREE.Mesh(new THREE.SphereGeometry(12, 32, 20), domeMat);
 dome.position.y = 1.5;
 dome.frustumCulled = false;
 scene.add(dome);
+
+// optional soft gaze field: low-opacity form constants on a disc that follows the gaze, centre wandering
+const gazeMat = new THREE.ShaderMaterial({
+  vertexShader: GAZE_VERT, fragmentShader: GAZE_FRAG,
+  uniforms: { ...THREE.UniformsUtils.clone(U), uGazeCentre: { value: new THREE.Vector2() } },
+  transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+});
+const gazeField = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.2), gazeMat);
+gazeField.renderOrder = 4;
+gazeField.frustumCulled = false;
+gazeField.visible = false;
+camera.add(gazeField);
+gazeField.position.set(0, 0, -1.6);
+scene.add(gazeField);
+camera.remove(gazeField);
 
 // ---------- surfaces: planes + room mesh ----------
 interface Surface { obj: THREE.Mesh; lastChanged: number; }
@@ -156,18 +184,21 @@ function syncMeshes(frame: XRFrame, ref: XRReferenceSpace) {
 }
 
 // ---------- light trails ----------
-const TRAIL_N = 28;
+const TRAIL_N = 64;
+const TRAIL_LIFE = 3.2; // seconds before a sample is dropped
 class Trail {
   mesh: THREE.Mesh;
-  pts: THREE.Vector3[] = [];
+  pts: { p: THREE.Vector3; t: number }[] = [];
+  age: Float32Array;
   pos: Float32Array;
   constructor() {
     const g = new THREE.BufferGeometry();
     this.pos = new Float32Array(TRAIL_N * 2 * 3);
     const age = new Float32Array(TRAIL_N * 2), side = new Float32Array(TRAIL_N * 2);
+    this.age = age;
     const idx: number[] = [];
     for (let i = 0; i < TRAIL_N; i++) {
-      age[i * 2] = age[i * 2 + 1] = i / (TRAIL_N - 1);
+      age[i * 2] = age[i * 2 + 1] = 0;
       side[i * 2] = -1; side[i * 2 + 1] = 1;
       if (i < TRAIL_N - 1) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     }
@@ -181,12 +212,13 @@ class Trail {
     this.mesh.visible = false;
     scene.add(this.mesh);
   }
-  push(p: THREE.Vector3) {
-    if (this.pts.length === 0 || this.pts[0].distanceToSquared(p) > 0.00002) this.pts.unshift(p.clone());
-    if (this.pts.length > TRAIL_N) this.pts.length = TRAIL_N;
-    this.rebuild();
+  push(p: THREE.Vector3, now: number) {
+    if (this.pts.length === 0 || this.pts[0].p.distanceToSquared(p) > 0.000004) this.pts.unshift({ p: p.clone(), t: now });
+    this.rebuild(now);
   }
-  rebuild() {
+  rebuild(now: number) {
+    while (this.pts.length && now - this.pts[this.pts.length - 1].t > TRAIL_LIFE) this.pts.pop();
+    if (this.pts.length > TRAIL_N) this.pts.length = TRAIL_N;
     const n = this.pts.length;
     this.mesh.visible = n > 2;
     if (n < 3) return;
@@ -194,22 +226,25 @@ class Trail {
     xrCam().getWorldPosition(camPos);
     const dir = new THREE.Vector3(), view = new THREE.Vector3(), sideV = new THREE.Vector3();
     for (let i = 0; i < TRAIL_N; i++) {
-      const p = this.pts[Math.min(i, n - 1)];
-      const q = this.pts[Math.min(i + 1, n - 1)];
+      const sp = this.pts[Math.min(i, n - 1)];
+      const p = sp.p;
+      const q = this.pts[Math.min(i + 1, n - 1)].p;
+      this.age[i * 2] = this.age[i * 2 + 1] = Math.max(0, now - sp.t);
       dir.subVectors(p, q);
       if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
       view.subVectors(camPos, p);
       sideV.crossVectors(dir, view).normalize();
-      const w = 0.012 * (1 - i / TRAIL_N) + 0.002;
+      const w = 0.016 * Math.exp(-(now - sp.t) / 2.4) + 0.003; // soft, stays wide longer
       this.pos.set([p.x - sideV.x * w, p.y - sideV.y * w, p.z - sideV.z * w], i * 6);
       this.pos.set([p.x + sideV.x * w, p.y + sideV.y * w, p.z + sideV.z * w], i * 6 + 3);
     }
     this.mesh.geometry.attributes.position.needsUpdate = true;
+    this.mesh.geometry.attributes.aAge.needsUpdate = true;
   }
 }
 const trailMat = new THREE.ShaderMaterial({
   vertexShader: TRAIL_VERT, fragmentShader: TRAIL_FRAG,
-  uniforms: { uHue: U.uHue, uIntensity: U.uIntensity, uColorOn: U.uColorOn, uHigh: U.uHigh },
+  uniforms: { uHue: U.uHue, uIntensity: U.uIntensity, uColorOn: U.uColorOn, uHigh: U.uHigh, uTrailTau: { value: 1.1 } },
   transparent: true, depthWrite: false, side: THREE.DoubleSide,
   blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
 });
@@ -242,19 +277,20 @@ for (let i = 0; i < 2; i++) {
 }
 
 // ---------- control panel (canvas texture) ----------
-const PW = 768, PH = 660;
+const PW = 768, PH = 850;
 const panelCanvas = document.createElement('canvas');
 panelCanvas.width = PW; panelCanvas.height = PH;
 const pctx = panelCanvas.getContext('2d')!;
 const panelTex = new THREE.CanvasTexture(panelCanvas);
 panelTex.colorSpace = THREE.SRGBColorSpace;
-const PANEL_W = 0.44, PANEL_H = PANEL_W * PH / PW;
+const PANEL_W = 0.46, PANEL_H = PANEL_W * PH / PW;
 const panel = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), new THREE.MeshBasicMaterial({ map: panelTex, transparent: true }));
 panel.renderOrder = 10;
 scene.add(panel);
 const panelAnchor = new THREE.Group(); // floating-low-in-front anchor, follows head slowly
 scene.add(panelAnchor);
 let panelOnWrist = false;
+let panelHidden = false; // proof screenshots only
 let wristToggle = false; // user can switch placement
 const cursor = new THREE.Mesh(new THREE.RingGeometry(0.006, 0.01, 20), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
 cursor.renderOrder = 11;
@@ -278,6 +314,13 @@ const buttons: PButton[] = [
   { id: 'color', x: 206, y: 554, w: 172, h: 84, label: () => 'color', kind: 'toggle', on: () => settings.fx.color, act: () => toggleFx('color') },
   { id: 'trails', x: 388, y: 554, w: 172, h: 84, label: () => 'trails', kind: 'toggle', on: () => settings.fx.trails, act: () => toggleFx('trails') },
   { id: 'kaleido', x: 570, y: 554, w: 174, h: 84, label: () => 'kaleido', kind: 'toggle', on: () => settings.fx.kaleido, act: () => toggleFx('kaleido') },
+  { id: 'pattern', x: 24, y: 650, w: 354, h: 80, label: () => 'pattern', kind: 'toggle', on: () => settings.fx.pattern, act: () => toggleFx('pattern') },
+  { id: 'gaze', x: 390, y: 650, w: 354, h: 80, label: () => 'gaze field', kind: 'toggle', on: () => settings.fx.gaze, act: () => toggleFx('gaze') },
+  { id: 'pAuto', x: 24, y: 742, w: 136, h: 84, label: () => 'auto', kind: 'toggle', on: () => settings.pattern === 'auto', act: () => setPattern('auto') },
+  { id: 'pSpiral', x: 170, y: 742, w: 136, h: 84, label: () => 'spiral', kind: 'toggle', on: () => settings.pattern === 'spiral', act: () => setPattern('spiral') },
+  { id: 'pTunnel', x: 316, y: 742, w: 136, h: 84, label: () => 'tunnel', kind: 'toggle', on: () => settings.pattern === 'tunnel', act: () => setPattern('tunnel') },
+  { id: 'pHoney', x: 462, y: 742, w: 136, h: 84, label: () => 'honeycomb', kind: 'toggle', on: () => settings.pattern === 'honeycomb', act: () => setPattern('honeycomb') },
+  { id: 'pCobweb', x: 608, y: 742, w: 136, h: 84, label: () => 'cobweb', kind: 'toggle', on: () => settings.pattern === 'cobweb', act: () => setPattern('cobweb') },
 ];
 
 function rr(x: number, y: number, w: number, h: number, r: number) {
@@ -480,6 +523,11 @@ function toggleFx(k: FxKey) {
   settings.fx[k] = !settings.fx[k];
   syncUi();
 }
+function setPattern(m: PatternMode) {
+  settings.pattern = m;
+  if (!settings.fx.pattern) settings.fx.pattern = true; // picking a pattern turns patterns on
+  syncUi();
+}
 async function startMic() {
   setStatus('asking for mic permission…');
   const ok = await audio.useMic();
@@ -488,9 +536,14 @@ async function startMic() {
   return ok;
 }
 function syncUi() {
-  for (const k of ['breathe', 'color', 'trails', 'kaleido'] as FxKey[]) {
+  for (const k of ['breathe', 'color', 'trails', 'kaleido', 'pattern', 'gaze'] as FxKey[]) {
     const id = 'fx' + k[0].toUpperCase() + k.slice(1);
     $(id).classList.toggle('on', settings.fx[k]);
+  }
+  for (const m of PATTERN_MODES) {
+    const el = $('pat' + m[0].toUpperCase() + m.slice(1));
+    el.classList.toggle('on', settings.pattern === m);
+    el.setAttribute('aria-pressed', String(settings.pattern === m));
   }
   const isList = audio.kind === 'playlist';
   $('mic').classList.toggle('on', audio.kind === 'mic');
@@ -534,8 +587,11 @@ $('mic').addEventListener('click', () => { void startMic(); });
   syncUi();
 });
 $('playpause').addEventListener('click', () => { audio.togglePlay(); syncUi(); });
-for (const k of ['breathe', 'color', 'trails', 'kaleido'] as FxKey[]) {
+for (const k of ['breathe', 'color', 'trails', 'kaleido', 'pattern', 'gaze'] as FxKey[]) {
   $('fx' + k[0].toUpperCase() + k.slice(1)).addEventListener('click', () => toggleFx(k));
+}
+for (const m of PATTERN_MODES) {
+  $('pat' + m[0].toUpperCase() + m.slice(1)).addEventListener('click', () => setPattern(m));
 }
 $('camBtn').addEventListener('click', () => { if (cam.state === 'on') stopCamera(); else void startCamera(); });
 
@@ -587,6 +643,77 @@ async function enterXR(preferAR: boolean) {
 // ---------- frame loop ----------
 let last = performance.now();
 let slowTime = 0, hueClock = 0;
+let trailClock = 0; // seconds, for trail sample ages
+
+// ---------- shared music clock ----------
+let musicClock = 0;     // seconds, speed follows smoothed energy
+let beatPhase = 0;      // 0..1 within the estimated beat
+let beatPeriod = 0.5;   // seconds, smoothed
+let lastBeatAt = -10;
+let prevBeat = 0;
+let energy = 0;         // smoothed overall energy
+let swell = 0;          // slow breathing signal, -1..1
+let huePhase = 0;
+let driftClock = 0;
+let spinClock = 0;
+let morphPos = 0;       // position in the auto pattern cycle
+const FORM_KEYS = ['tunnel', 'funnel', 'spiral', 'honeycomb', 'cobweb'] as const;
+type FormKey = typeof FORM_KEYS[number];
+const weights: Record<FormKey, number> = { tunnel: 1, funnel: 0, spiral: 0, honeycomb: 0, cobweb: 0 };
+let patternLevel = 1;
+let gazeLevel = 0;
+
+function updateMusicClock(dt: number, b: Bands) {
+  trailClock += dt;
+  energy = smooth(energy, b.level, dt, 0.6);
+  // onset: beat envelope rising through a threshold
+  const onset = b.beat > 0.35 && prevBeat <= 0.35;
+  prevBeat = b.beat;
+  if (onset) {
+    const gap = trailClock - lastBeatAt;
+    if (gap > 0.28 && gap < 1.5) beatPeriod = smooth(beatPeriod, gap, 1, 0.35);
+    lastBeatAt = trailClock;
+    // ease the phase toward the beat instead of snapping
+    const err = beatPhase > 0.5 ? beatPhase - 1 : beatPhase;
+    beatPhase -= err * 0.25;
+    if (beatPhase < 0) beatPhase += 1;
+  }
+  beatPhase = (beatPhase + dt / beatPeriod) % 1;
+  const speed = 0.75 + 0.45 * energy + 0.15 * b.beat;
+  musicClock += dt * speed;
+  driftClock += dt * speed;
+  spinClock += dt * 0.035 * speed;                  // very slow rotation
+  huePhase = (huePhase + dt * (0.010 + 0.012 * energy) * speed) % 1;
+  // breathing: one swell per ~2 beats, smoothed, always slower than ~1 Hz
+  const swellTarget = Math.sin(musicClock * 0.62);
+  swell = smooth(swell, swellTarget, dt, 0.25);
+
+  // pattern morph: auto cycles through the five forms, ~16 s each, crossfading over ~6 s
+  morphPos += dt * speed / 16;
+  const target: Record<FormKey, number> = { tunnel: 0, funnel: 0, spiral: 0, honeycomb: 0, cobweb: 0 };
+  if (settings.pattern === 'auto') {
+    const n = FORM_KEYS.length;
+    const x = morphPos % n;
+    const i = Math.floor(x), f = x - i;
+    const blend = f < 0.62 ? 0 : (f - 0.62) / 0.38;
+    const e = blend * blend * (3 - 2 * blend);
+    target[FORM_KEYS[i]] = 1 - e;
+    target[FORM_KEYS[(i + 1) % n]] = e;
+  } else if (settings.pattern === 'tunnel') {
+    // tunnel/funnel is one Klüver constant: rings with faint rays
+    target.tunnel = 0.85; target.funnel = 0.15;
+  } else target[settings.pattern] = 1;
+  for (const k of FORM_KEYS) weights[k] = smooth(weights[k], target[k], dt, 1.6);
+  patternLevel = smooth(patternLevel, settings.fx.pattern ? 1 : 0, dt, 0.8);
+  gazeLevel = smooth(gazeLevel, settings.fx.gaze && settings.fx.pattern ? 1 : 0, dt, 0.8);
+}
+
+function dominantPattern(): string {
+  let best: FormKey = 'tunnel';
+  for (const k of FORM_KEYS) if (weights[k] > weights[best]) best = k;
+  return best;
+}
+
 let fps = 0, frames = 0, fpsT = 0;
 const headPos = new THREE.Vector3(), headQuat = new THREE.Quaternion();
 let anchorInit = false;
@@ -645,9 +772,12 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
   calmFade = smooth(calmFade, settings.calm ? 0 : 1, dt, settings.calm ? 0.25 : 0.6);
   if (calmFade < 0.003) calmFade = 0;
 
-  // slow clocks; audio speeds them up only a little
-  slowTime += dt * (0.8 + 0.4 * bands.bass);
-  hueClock = (hueClock + dt * (settings.fx.color ? 0.012 + 0.01 * bands.mid : 0)) % 1;
+  // One shared, smoothed music clock drives breathing, hue, drift, pattern morph and trail length,
+  // so the effects move together (QRI: coupled effects look more convincing).
+  // Beat phase: a smoothed tempo estimate from beat onsets advances a phase that eases toward each beat.
+  updateMusicClock(dt, bands);
+  slowTime = musicClock;
+  hueClock = settings.fx.color ? huePhase : hueClock;
 
   const eff = settings.intensity * calmFade;
   U.uTime.value = slowTime;
@@ -657,6 +787,33 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
   U.uColorOn.value = smooth(U.uColorOn.value, settings.fx.color ? 1 : 0, dt, 0.5);
   U.uKaleidoOn.value = smooth(U.uKaleidoOn.value, settings.fx.kaleido ? 1 : 0, dt, 0.5);
   U.uBass.value = bands.bass; U.uMid.value = bands.mid; U.uHigh.value = bands.high;
+  U.uDrift.value = driftClock;
+  U.uSwell.value = swell;
+  U.uSpin.value = spinClock;
+  U.uPatternOn.value = patternLevel;
+  U.uWTunnel.value = weights.tunnel; U.uWFunnel.value = weights.funnel; U.uWSpiral.value = weights.spiral;
+  U.uWHoney.value = weights.honeycomb; U.uWCobweb.value = weights.cobweb;
+  trailMat.uniforms.uTrailTau.value = 0.95 + 0.5 * energy + 0.25 * bands.beat;
+  // wandering centres: slow Lissajous paths driven by the shared clock
+  const wander = (phase: number, ax: number, ay: number) => new THREE.Vector3(
+    ax * Math.sin(driftClock * 0.045 + phase), ay * Math.sin(driftClock * 0.031 + phase * 1.7 + 1.0), 0);
+  const cw = wander(0, 0.55, 0.4);
+  for (const m of [planeMat, meshMat]) {
+    // planes are XZ, so put the wander in x/z; mesh skins choose axes per triangle from the same vector
+    m.uniforms.uCentre.value.set(cw.x, cw.y, cw.y * 0.8 + cw.x * 0.2);
+  }
+  const dw = wander(2.0, 0.5, 0.35);
+  domeMat.uniforms.uDomeCentre.value.set(dw.x, dw.y);
+  const gw = wander(4.0, 0.22, 0.18);
+  gazeMat.uniforms.uGazeCentre.value.set(gw.x, gw.y);
+  gazeField.visible = gazeLevel * eff > 0.004;
+  for (const m of [planeMat, meshMat, domeMat, gazeMat]) {
+    m.uniforms.uDrift.value = driftClock; m.uniforms.uSwell.value = swell; m.uniforms.uSpin.value = spinClock;
+    m.uniforms.uPatternOn.value = m === gazeMat ? gazeLevel : patternLevel;
+    m.uniforms.uWTunnel.value = weights.tunnel; m.uniforms.uWFunnel.value = weights.funnel; m.uniforms.uWSpiral.value = weights.spiral;
+    m.uniforms.uWHoney.value = weights.honeycomb; m.uniforms.uWCobweb.value = weights.cobweb;
+    m.uniforms.uHue.value = hueClock;
+  }
   for (const m of [planeMat, meshMat, domeMat]) {
     m.uniforms.uTime.value = slowTime; m.uniforms.uHue.value = hueClock; m.uniforms.uIntensity.value = eff;
     m.uniforms.uBreathe.value = U.uBreathe.value; m.uniforms.uColorOn.value = U.uColorOn.value; m.uniforms.uKaleidoOn.value = U.uKaleidoOn.value;
@@ -684,13 +841,17 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
   for (let i = 0; i < 2; i++) {
     const g = grips[i], h = hands[i];
     const ct = trails[i * 2], ht = trails[i * 2 + 1];
-    if (renderer.xr.isPresenting && trailsOn && g.visible) { g.getWorldPosition(tmpV); ct.push(tmpV); } else { ct.pts.length = 0; ct.mesh.visible = false; }
+    if (renderer.xr.isPresenting && trailsOn && g.visible) { g.getWorldPosition(tmpV); ct.push(tmpV, trailClock); }
+    else if (renderer.xr.isPresenting && ct.pts.length) { ct.rebuild(trailClock); } // let the trail fade out instead of vanishing
+    else { ct.pts.length = 0; ct.mesh.visible = false; }
     const wrist = h.joints?.['wrist'];
-    if (renderer.xr.isPresenting && trailsOn && wrist && h.visible) { wrist.getWorldPosition(tmpV); ht.push(tmpV); } else { ht.pts.length = 0; ht.mesh.visible = false; }
+    if (renderer.xr.isPresenting && trailsOn && wrist && h.visible) { wrist.getWorldPosition(tmpV); ht.push(tmpV, trailClock); }
+    else if (renderer.xr.isPresenting && ht.pts.length) { ht.rebuild(trailClock); }
+    else { ht.pts.length = 0; ht.mesh.visible = false; }
   }
 
   // panel
-  if (accepted) {
+  if (accepted && !panelHidden) {
     panel.visible = true;
     updatePanelPlacement(dt);
     if (renderer.xr.isPresenting) {
@@ -733,6 +894,18 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
     cam.quad.visible = sessionMode !== 'immersive-vr' && calmFade > 0.01;
   }
 
+  if (gazeField.visible) {
+    const c = xrCam();
+    const wp = new THREE.Vector3(), wq = new THREE.Quaternion();
+    c.getWorldPosition(wp); c.getWorldQuaternion(wq);
+    gazeField.position.copy(wp).add(new THREE.Vector3(0, 0, -1.6).applyQuaternion(wq));
+    gazeField.quaternion.copy(wq);
+    const dist = 1.6;
+    const pm = (c as THREE.PerspectiveCamera).projectionMatrix.elements;
+    const halfH = pm[5] ? dist / pm[5] : dist * 0.7;
+    gazeField.scale.setScalar(Math.max(0.6, halfH * 1.15));
+  }
+
   renderer.render(scene, camera);
 
   // 2D meters (cheap, once a frame is fine)
@@ -762,11 +935,14 @@ dome.visible = true;
   sessionLog,
   state: () => ({
     accepted, intensity: settings.intensity, calm: settings.calm, calmFade, fx: { ...settings.fx },
+    pattern: settings.pattern, patternLevel, gazeLevel, weights: { ...weights }, dominant: dominantPattern(),
+    clock: { musicClock, beatPhase, beatPeriod, energy, swell, huePhase }, effIntensity: settings.intensity * calmFade,
     audio: { kind: audio.kind, status: audio.status, bands: { ...audio.bands } },
     camera: cam.state, surfaceMode, sessionMode, fps, panelOnWrist,
     planes: planes.size, meshes: meshes.size, presenting: renderer.xr.isPresenting,
   }),
-  setIntensity, setCalm, toggleFx, startCamera, startMic,
+  setIntensity, setCalm, toggleFx, setPattern, startCamera, startMic,
+  setPanelVisible: (v: boolean) => { panelHidden = !v; },
   drawPanelCanvas: () => panelCanvas.toDataURL(),
   panelButtons: () => buttons.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
   pressPanel: (id: string) => { const b = buttons.find((x) => x.id === id); if (b && accepted) b.act(); drawPanel(); },
