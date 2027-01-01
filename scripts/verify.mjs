@@ -377,6 +377,183 @@ const state = (page) => page.evaluate(() => window.__trip.state());
   check('0 console errors during pattern use', errors.length === 0, errors.join(' | '));
 }
 
+// 9d. laser mode
+function fakeCamInit(mode) {
+  // mode: 'dots' or 'deny'
+  window.__fakeCam = { strobe: true, dots: true };
+  const md = navigator.mediaDevices || {};
+  const orig = md.getUserMedia ? md.getUserMedia.bind(md) : null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 320; canvas.height = 240;
+  const g = canvas.getContext('2d');
+  const t0 = performance.now();
+  function draw() {
+    const t = (performance.now() - t0) / 1000;
+    g.fillStyle = '#202028'; g.fillRect(0, 0, 320, 240);
+    if (window.__fakeCam.dots) {
+      // moving green dot
+      g.fillStyle = '#00ff40';
+      g.beginPath(); g.arc(60 + 40 * Math.sin(t * 0.8), 70 + 25 * Math.cos(t * 0.8), 7, 0, Math.PI * 2); g.fill();
+      // moving red dot
+      g.fillStyle = '#ff2030';
+      g.beginPath(); g.arc(240 + 35 * Math.cos(t * 0.6), 160 + 30 * Math.sin(t * 0.6), 7, 0, Math.PI * 2); g.fill();
+      // strobing blue dot, ~5 Hz square wave
+      if (!window.__fakeCam.strobe || Math.floor(t * 10) % 2 === 0) {
+        g.fillStyle = '#3060ff';
+        g.beginPath(); g.arc(160, 120, 8, 0, Math.PI * 2); g.fill();
+      }
+    }
+    requestAnimationFrame(draw);
+  }
+  draw();
+  const stream = canvas.captureStream(30);
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async (c) => {
+      if (c && c.video) {
+        if (mode === 'deny') throw new DOMException('denied', 'NotAllowedError');
+        return stream;
+      }
+      if (orig) return orig(c);
+      throw new DOMException('no audio', 'NotFoundError');
+    },
+    enumerateDevices: async () => [],
+  } });
+}
+
+async function laserPixels(page) {
+  const d = await page.evaluate(() => window.__trip.laserCanvas());
+  return page.evaluate(async (b64) => {
+    const img = new Image(); img.src = b64; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    let lit = 0, r = 0, gg = 0, b = 0, sum = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const l = px[i] + px[i + 1] + px[i + 2];
+      sum += l;
+      if (px[i + 3] > 8 && l > 20) { lit++; r += px[i]; gg += px[i + 1]; b += px[i + 2]; }
+    }
+    return { lit, r, g: gg, b, mean: sum / (px.length / 4) / 765 };
+  }, d);
+}
+
+// camera available: fake dots
+{
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 1000 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  await page.addInitScript(fakeCamInit, 'dots');
+  await page.goto(url, { waitUntil: 'load' });
+  const gateText = await page.textContent('#gate');
+  check('laser safety line on the start screen', /keep laser beams above head height: lasers can hurt your eyes and the headset cameras\./.test(gateText || ''));
+  await page.click('#accept');
+  await page.waitForTimeout(800);
+  let s = await state(page);
+  check('laser mode starts off', s.laser.on === false && s.laser.sens === 'medium', JSON.stringify(s.laser));
+  await page.click('#laserBtn');
+  await page.waitForTimeout(1500);
+  s = await state(page);
+  check('laser mode turns on when the camera is available', s.laser.on === true && s.camera === 'on', JSON.stringify({ on: s.laser.on, cam: s.camera }));
+  await page.waitForTimeout(2500);
+  s = await state(page);
+  const tracks = s.laser.tracks;
+  check('detection finds the moving laser dots', s.laser.blobs >= 2 && tracks.length >= 2, 'blobs ' + s.laser.blobs + ', tracks ' + tracks.length);
+  const green = tracks.find((t) => t.g > t.r && t.g > t.b);
+  const red = tracks.find((t) => t.r > t.g && t.r > t.b);
+  check('detected colours follow the dot colours (green and red)', !!green && !!red, JSON.stringify(tracks.map((t) => [t.r.toFixed(2), t.g.toFixed(2), t.b.toFixed(2)])));
+  check('laser trails are laid down', tracks.some((t) => t.trail > 3), JSON.stringify(tracks.map((t) => t.trail)));
+  check('blooms grow where lasers are', tracks.some((t) => t.bloom > 0.2), JSON.stringify(tracks.map((t) => +t.bloom.toFixed(2))));
+  const px = await laserPixels(page);
+  check('laser overlay draws visible trails/blooms', px.lit > 200, 'lit pixels ' + px.lit);
+
+  // colour of overlay near the green dot vs red dot
+  const colourNear = async () => {
+    const st = await state(page);
+    const d = await page.evaluate(() => window.__trip.laserCanvas());
+    return page.evaluate(async ({ b64, tracks }) => {
+      const img = new Image(); img.src = b64; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      return tracks.map((t) => {
+        const x = Math.round(t.x * c.width), y = Math.round(t.y * c.height);
+        const p = g.getImageData(Math.max(0, x - 6), Math.max(0, y - 6), 12, 12).data;
+        let r = 0, gg = 0, b = 0;
+        for (let i = 0; i < p.length; i += 4) { r += p[i]; gg += p[i + 1]; b += p[i + 2]; }
+        return { tr: t.r, tg: t.g, tb: t.b, r, g: gg, b };
+      });
+    }, { b64: d, tracks: st.laser.tracks });
+  };
+  const near = await colourNear();
+  const gNear = near.find((n) => n.tg > n.tr && n.tg > n.tb);
+  const rNear = near.find((n) => n.tr > n.tg && n.tr > n.tb);
+  check('trail/bloom colour follows the green dot', !!gNear && gNear.g > gNear.r && gNear.g > gNear.b, JSON.stringify(gNear));
+  check('trail/bloom colour follows the red dot', !!rNear && rNear.r > rNear.g && rNear.r > rNear.b, JSON.stringify(rNear));
+
+  await page.evaluate(() => { window.__trip.setPanelVisible(false); document.getElementById('page').classList.add('hidden'); document.getElementById('calmFloat').classList.add('hidden'); });
+  await page.screenshot({ path: path.join(proofDir, tag + '-laser-1-effects.png') });
+
+  // strobing dot: output brightness of the overlay must change slowly
+  const means = [];
+  for (let i = 0; i < 24; i++) { means.push((await laserPixels(page)).mean); await page.waitForTimeout(100); }
+  let maxStep = 0;
+  for (let i = 1; i < means.length; i++) maxStep = Math.max(maxStep, Math.abs(means[i] - means[i - 1]));
+  check('strobing laser does not cause fast output brightness swings', maxStep < 0.02, 'max change per 100 ms ' + maxStep.toFixed(4) + ', samples ' + means.map((m) => m.toFixed(3)).join(','));
+
+  // sensitivity steps
+  await page.evaluate(() => { document.getElementById('page').classList.remove('hidden'); });
+  await page.click('#laserPlus');
+  check('laser sensitivity steps up to high', (await state(page)).laser.sens === 'high');
+  await page.evaluate(() => window.__trip.pressPanel('laserMinus'));
+  await page.evaluate(() => window.__trip.pressPanel('laserMinus'));
+  check('XR panel sensitivity steps down to low', (await state(page)).laser.sens === 'low');
+  await page.evaluate(() => window.__trip.pressPanel('laser'));
+  await page.waitForTimeout(300);
+  check('XR panel laser toggle turns laser mode off', (await state(page)).laser.on === false);
+  await page.evaluate(() => window.__trip.pressPanel('laser'));
+  await page.waitForTimeout(1500);
+  check('XR panel laser toggle turns laser mode back on', (await state(page)).laser.on === true);
+
+  // CALM clears laser effects
+  await page.evaluate(() => { document.getElementById('page').classList.add('hidden'); });
+  await page.evaluate(() => window.__trip.setCalm(true));
+  await page.waitForTimeout(1100);
+  s = await state(page);
+  const calmPx = await laserPixels(page);
+  check('CALM clears laser effects within about 1 s', s.calm && s.calmFade < 0.05, 'calmFade ' + s.calmFade.toFixed(3) + ', overlay lit pixels ' + calmPx.lit);
+  await page.screenshot({ path: path.join(proofDir, tag + '-laser-2-calm.png') });
+  check('0 console errors during laser mode', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// camera denied: laser mode disabled, rest works
+{
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 1000 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  await page.addInitScript(fakeCamInit, 'deny');
+  await page.goto(url, { waitUntil: 'load' });
+  await page.click('#accept');
+  await page.waitForTimeout(600);
+  await page.click('#laserBtn');
+  await page.waitForTimeout(1200);
+  let s = await state(page);
+  const disabled = await page.isDisabled('#laserBtn');
+  const note = await page.textContent('#laserNote');
+  check('laser mode is disabled when the camera is denied', s.laser.on === false && disabled && /not available/.test(note || ''), 'disabled ' + disabled + ', note: ' + note);
+  await page.click('#fxPattern');
+  check('other controls still work without a camera', (await state(page)).fx.pattern === false);
+  await page.click('#listPlay');
+  await page.waitForTimeout(1500);
+  check('playlist still plays without a camera', !(await page.evaluate(() => window.__trip.playlist().paused)));
+  await page.screenshot({ path: path.join(proofDir, tag + '-laser-3-no-camera.png'), fullPage: true });
+  check('0 console errors when camera denied', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // 10. XR session request: AR available
 {
   const { page, errors } = await open({ ar: true, vr: true });

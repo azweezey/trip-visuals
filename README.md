@@ -31,6 +31,8 @@ The 2D page and the in-headset panel have the same controls.
 | gaze field | optional soft, low-opacity pattern field around where you look (off by default) |
 | panel: front / wrist | XR only: keep the panel floating low in front, or put it on your left wrist |
 | try camera warp | optional: asks for camera permission and warps the real camera image (see limits) |
+| laser mode | off by default. Uses the camera to find bright, saturated, moving laser dots and beams, then draws glowing trails and soft form-constant blooms in the laser's own color. If the camera is denied or missing, this button is greyed out and everything else keeps working |
+| laser − / + | laser sensitivity: low, medium or high (starts at medium) |
 
 In XR, point a controller at the panel and pull the **trigger**, or **pinch** with your hand (ray or fingertip touch).
 
@@ -88,6 +90,21 @@ The science, briefly:
 2. Bressloff, Cowan, Golubitsky, Thomas and Wiener (2001) showed these patterns arise from stripes in V1 seen through the retino-cortical log map ([Phil. Trans. R. Soc. B 356:299](https://doi.org/10.1098/rstb.2000.0769)).
 3. QRI's psychophysics work found visuals look more convincing when effects are coupled, and built tracer/trail effects with gradual decay ([QRI](https://qri.org/)).
 
+## Laser mode
+Off by default. Tap **laser mode** on the 2D page or the headset panel. If the camera is not already on, the browser asks for camera permission. Turning this on does **not** turn on the camera-warp picture, so passthrough stays visible and the laser effects are drawn on top.
+
+The camera frame is shrunk to 160×120 and checked about 30 times a second. A pixel counts as a laser when it is bright, saturated, and different from the previous frame. Nearby pieces are merged, and the strongest blobs (up to 6) are tracked.
+
+From each tracked laser:
+- a long glowing trail follows the dot and fades with exponential decay (about 2.6 s);
+- a soft form-constant bloom (rings, spokes and a slow spiral) grows where the beam is and fades in over about 1.4 s and out over about 3 s;
+- trail and bloom color follow the detected laser color;
+- detected laser activity adds a little to the shared music clock, so lasers and music move together.
+
+If camera access is denied or unavailable, **laser mode** is greyed out with the note "laser mode needs the camera, which was not available". The rest of the app keeps working.
+
+Safety: laser mode starts off. Detection is smoothed over time (presence rises over about 0.6 s and falls over about 1.2 s), so a strobing real laser does not become a virtual flash. Blooms fade in and out over more than a second. The laser overlay's luminance is capped at 0.42. **CALM** clears laser effects within about 1 s. The start screen and the laser controls say: keep laser beams above head height: lasers can hurt your eyes and the headset cameras.
+
 ## How the visuals work
 - **Layer (a), always on:** translucent shader skins over detected room surfaces. It uses the `mesh-detection` room mesh
   if the Quest provides it, otherwise `plane-detection` planes (walls, floor, table, etc.). The skin is displaced
@@ -110,7 +127,7 @@ The science, briefly:
 - No forced camera movement. Unlit shaders, a handful of draw calls, small textures (768×850 panel, 640×480 camera feedback).
 
 ## Limits / known gaps
-- Only a person in the Quest 3 can confirm passthrough, surface detection, hand input and the camera warp. Not yet headset-tested.
+- Only a person in the Quest 3 can confirm passthrough, surface detection, hand input and the camera warp. Josh has tried camera warp on the Quest 3 and saw it turn on. Laser mode itself has not been confirmed in the headset yet.
 - Whether the Quest 3 browser grants `mesh-detection` / `plane-detection` decides between mesh, planes and dome mode.
 - Camera warp (layer b) is unaligned with the eyes and depends on camera permission on the headset.
 - The built-in Mesa Nights playlist works entirely inside XR. An extra local audio file still has to be picked on the 2D page before entering XR (the XR panel can pause / play it).
@@ -120,6 +137,7 @@ The science, briefly:
 - Josh tries it on the Quest 3 and reports: passthrough visible? surfaces covered? reacts to music? CALM works? camera warp?
 - Tune alignment of the camera warp if the Quest grants camera access (per-eye offsets).
 - Confirm playlist playback in the Quest 3 headset.
+- Josh tries laser mode on the Quest 3 with a real laser show (beams above head height) and reports whether trails, blooms and colors follow the lasers, and whether CALM clears them.
 
 ## Develop
 ```

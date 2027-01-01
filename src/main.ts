@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AudioEngine, smooth, type Bands } from './audio';
+import { LaserDetector, LW, LH, type LaserSensitivity } from './laser';
 import { SKIN_VERT, SKIN_FRAG, DOME_VERT, DOME_FRAG, TRAIL_VERT, TRAIL_FRAG, CAM_VERT, CAM_FRAG, GAZE_VERT, GAZE_FRAG } from './shaders';
 
 // ---------- audio ----------
@@ -13,6 +14,8 @@ const settings = {
   intensity: 0.25,
   fx: { breathe: true, color: true, trails: true, kaleido: true, pattern: true, gaze: false } as Record<FxKey, boolean>,
   pattern: 'auto' as PatternMode,
+  laser: false,
+  laserSens: 'medium' as LaserSensitivity,
   calm: false,
 };
 let calmFade = 1; // 1 = full effects, 0 = plain passthrough
@@ -96,6 +99,191 @@ camera.add(gazeField);
 gazeField.position.set(0, 0, -1.6);
 scene.add(gazeField);
 camera.remove(gazeField);
+
+// ---------- laser mode ----------
+const laserDet = new LaserDetector();
+const laserCanvas = document.createElement('canvas');
+laserCanvas.width = LW; laserCanvas.height = LH;
+const laserCtx = laserCanvas.getContext('2d', { willReadFrequently: true })!;
+const LASER_W = 640, LASER_H = 480;
+const laserOut = document.createElement('canvas');
+laserOut.width = LASER_W; laserOut.height = LASER_H;
+const lo = laserOut.getContext('2d')!;
+const laserTex = new THREE.CanvasTexture(laserOut);
+laserTex.colorSpace = THREE.SRGBColorSpace;
+const laserQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+  map: laserTex, transparent: true, depthTest: false, depthWrite: false,
+  blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+}));
+laserQuad.frustumCulled = false;
+laserQuad.renderOrder = 5;
+laserQuad.visible = false;
+scene.add(laserQuad);
+let laserLevel = 0;        // smoothed on/off
+let laserDetectAcc = 0;
+let laserUnavailable = false; // camera denied or unsupported
+let laserNote = '';
+let laserActivityForClock = 0;
+let warpWanted = false;
+
+function laserCameraReady() { return cam.state === 'on' && !!cam.video; }
+
+async function setLaserMode(on: boolean) {
+  if (on) {
+    if (laserUnavailable && cam.state !== 'on') { syncUi(); return; }
+    if (!laserCameraReady()) {
+      const ok = await startCamera(false);
+      if (!ok) {
+        laserUnavailable = true;
+        laserNote = 'laser mode needs the camera, which was not available';
+        settings.laser = false;
+        syncUi();
+        return;
+      }
+    }
+    settings.laser = true;
+    laserNote = '';
+  } else settings.laser = false;
+  syncUi();
+}
+function stepLaserSens(d: number) {
+  const order: LaserSensitivity[] = ['low', 'medium', 'high'];
+  const i = Math.max(0, Math.min(2, order.indexOf(settings.laserSens) + d));
+  settings.laserSens = order[i];
+  syncUi();
+}
+
+function processLaser(dt: number) {
+  let blobs = null;
+  laserDetectAcc += dt;
+  if (settings.laser && laserCameraReady() && laserDetectAcc >= 1 / 30) {
+    laserDetectAcc = 0;
+    const v = cam.video!;
+    if (v.readyState >= 2) {
+      laserCtx.drawImage(v, 0, 0, LW, LH);
+      const img = laserCtx.getImageData(0, 0, LW, LH);
+      blobs = laserDet.detect(img.data, settings.laserSens);
+    }
+  }
+  laserDet.update(dt, trailClock, blobs);
+  laserActivityForClock = settings.laser ? laserDet.activity : smooth(laserActivityForClock, 0, dt, 1.0);
+}
+
+function drawLaserOverlay() {
+  lo.clearRect(0, 0, LASER_W, LASER_H);
+  const gain = laserLevel * calmFade * settings.intensity;
+  if (gain <= 0.003) return;
+  lo.globalCompositeOperation = 'lighter';
+  const now = trailClock;
+  for (const t of laserDet.tracks) {
+    const col = laserColour(t.r, t.g, t.b);
+    // bloom: soft form-constant pattern (rings + spokes + a slow spiral) that grows and fades over seconds
+    if (t.bloom > 0.005) {
+      const grow = 0.35 + 0.65 * t.bloom;
+      const R = LASER_H * 0.16 * grow;
+      const cx = t.x * LASER_W, cy = t.y * LASER_H;
+      const a = 0.22 * t.bloom * gain;
+      const g = lo.createRadialGradient(cx, cy, R * 0.08, cx, cy, R);
+      g.addColorStop(0, rgba(col, a * 0.55));
+      g.addColorStop(0.45, rgba(col, a * 0.28));
+      g.addColorStop(1, rgba(col, 0));
+      lo.fillStyle = g;
+      lo.beginPath(); lo.arc(cx, cy, R, 0, Math.PI * 2); lo.fill();
+      lo.lineCap = 'round';
+      // tunnel rings
+      for (let k = 1; k <= 4; k++) {
+        const rr = R * (0.18 + 0.18 * k + 0.025 * Math.sin(driftClock * 0.45 + k));
+        lo.lineWidth = 2.2;
+        lo.strokeStyle = rgba(col, a * 0.7 * (1 - k / 5));
+        lo.beginPath(); lo.arc(cx, cy, rr, 0, Math.PI * 2); lo.stroke();
+      }
+      // cobweb spokes
+      const spin = driftClock * 0.12;
+      for (let k = 0; k < 8; k++) {
+        const ang = spin + (k * Math.PI) / 4;
+        lo.lineWidth = 1.6;
+        lo.strokeStyle = rgba(col, a * 0.45);
+        lo.beginPath();
+        lo.moveTo(cx + Math.cos(ang) * R * 0.12, cy + Math.sin(ang) * R * 0.12);
+        lo.lineTo(cx + Math.cos(ang) * R * 0.92, cy + Math.sin(ang) * R * 0.92);
+        lo.stroke();
+      }
+      // slow spiral arms
+      lo.lineWidth = 2;
+      for (let arm = 0; arm < 3; arm++) {
+        lo.strokeStyle = rgba(col, a * 0.55);
+        lo.beginPath();
+        for (let i = 0; i <= 28; i++) {
+          const u = i / 28;
+          const ang = spin * 1.4 + arm * (Math.PI * 2 / 3) + u * 3.4;
+          const rr = R * (0.1 + 0.82 * u);
+          const x = cx + Math.cos(ang) * rr, y = cy + Math.sin(ang) * rr;
+          if (i === 0) lo.moveTo(x, y); else lo.lineTo(x, y);
+        }
+        lo.stroke();
+      }
+    }
+    // glowing trail with exponential decay
+    const pts = t.trail;
+    if (pts.length > 1) {
+      lo.lineCap = 'round';
+      for (let i = 0; i < pts.length - 1; i++) {
+        const age = now - pts[i].t;
+        const fade = Math.exp(-age / 1.6);
+        const a = 0.55 * fade * Math.max(t.presence, 0.15) * gain;
+        if (a < 0.004) continue;
+        lo.strokeStyle = rgba(col, a * 0.35);
+        lo.lineWidth = 16 * fade + 4;
+        lo.beginPath(); lo.moveTo(pts[i].x * LASER_W, pts[i].y * LASER_H); lo.lineTo(pts[i + 1].x * LASER_W, pts[i + 1].y * LASER_H); lo.stroke();
+        lo.strokeStyle = rgba(col, a);
+        lo.lineWidth = 5 * fade + 1.5;
+        lo.beginPath(); lo.moveTo(pts[i].x * LASER_W, pts[i].y * LASER_H); lo.lineTo(pts[i + 1].x * LASER_W, pts[i + 1].y * LASER_H); lo.stroke();
+      }
+    }
+  }
+  lo.globalCompositeOperation = 'source-over';
+  capLaserLuminance();
+  laserTex.needsUpdate = true;
+}
+// Laser overlay is additive, so cap its own luminance. It must never turn a laser into a brighter flash.
+const LASER_LUMA_CAP = 0.42;
+function capLaserLuminance() {
+  const img = lo.getImageData(0, 0, LASER_W, LASER_H);
+  const d = img.data;
+  let changed = false;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3] / 255;
+    if (a <= 0) continue;
+    const L = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255 * a;
+    if (L > LASER_LUMA_CAP) {
+      const k = LASER_LUMA_CAP / L;
+      d[i] = Math.round(d[i] * k); d[i + 1] = Math.round(d[i + 1] * k); d[i + 2] = Math.round(d[i + 2] * k);
+      changed = true;
+    }
+  }
+  if (changed) lo.putImageData(img, 0, 0);
+}
+function laserColour(r: number, g: number, b: number): [number, number, number] {
+  // normalise so the hue is kept but brightness is bounded
+  const m = Math.max(r, g, b, 0.001);
+  return [r / m, g / m, b / m];
+}
+function rgba(c: [number, number, number], a: number) {
+  return 'rgba(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ',' + Math.round(c[2] * 255) + ',' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
+}
+function placeLaserQuad() {
+  const c = xrCam() as THREE.PerspectiveCamera;
+  const d = 5.5;
+  const pm = c.projectionMatrix.elements;
+  const fov = pm[5] ? 2 * Math.atan(1 / pm[5]) : THREE.MathUtils.degToRad(70);
+  const h = 2 * d * Math.tan(fov / 2) * 1.05;
+  const aspect = pm[5] / pm[0];
+  laserQuad.scale.set(h * aspect, h, 1);
+  const wp = new THREE.Vector3(), wq = new THREE.Quaternion();
+  c.getWorldPosition(wp); c.getWorldQuaternion(wq);
+  laserQuad.position.copy(wp).add(new THREE.Vector3(0, 0, -d).applyQuaternion(wq));
+  laserQuad.quaternion.copy(wq);
+}
 
 // ---------- surfaces: planes + room mesh ----------
 interface Surface { obj: THREE.Mesh; lastChanged: number; }
@@ -277,7 +465,7 @@ for (let i = 0; i < 2; i++) {
 }
 
 // ---------- control panel (canvas texture) ----------
-const PW = 768, PH = 850;
+const PW = 768, PH = 950;
 const panelCanvas = document.createElement('canvas');
 panelCanvas.width = PW; panelCanvas.height = PH;
 const pctx = panelCanvas.getContext('2d')!;
@@ -321,6 +509,10 @@ const buttons: PButton[] = [
   { id: 'pTunnel', x: 316, y: 742, w: 136, h: 84, label: () => 'tunnel', kind: 'toggle', on: () => settings.pattern === 'tunnel', act: () => setPattern('tunnel') },
   { id: 'pHoney', x: 462, y: 742, w: 136, h: 84, label: () => 'honeycomb', kind: 'toggle', on: () => settings.pattern === 'honeycomb', act: () => setPattern('honeycomb') },
   { id: 'pCobweb', x: 608, y: 742, w: 136, h: 84, label: () => 'cobweb', kind: 'toggle', on: () => settings.pattern === 'cobweb', act: () => setPattern('cobweb') },
+  { id: 'laser', x: 24, y: 838, w: 300, h: 88, label: () => (laserUnavailable && cam.state !== 'on' ? 'laser mode (no camera)' : 'laser mode'), kind: 'toggle', on: () => settings.laser, act: () => { void setLaserMode(!settings.laser); } },
+  { id: 'laserMinus', x: 336, y: 838, w: 100, h: 88, label: () => '−', kind: 'btn', act: () => stepLaserSens(-1) },
+  { id: 'laserSens', x: 446, y: 838, w: 188, h: 88, label: () => 'laser: ' + settings.laserSens, kind: 'btn', act: () => stepLaserSens(settings.laserSens === 'high' ? -2 : 1) },
+  { id: 'laserPlus', x: 644, y: 838, w: 100, h: 88, label: () => '+', kind: 'btn', act: () => stepLaserSens(1) },
 ];
 
 function rr(x: number, y: number, w: number, h: number, r: number) {
@@ -358,11 +550,12 @@ function drawPanel() {
       continue;
     }
     const on = b.on ? b.on() : false;
+    const disabled = b.id === 'laser' && laserUnavailable && cam.state !== 'on';
     rr(b.x, b.y, b.w, b.h, 18);
-    c.fillStyle = b.kind === 'calm' ? (settings.calm ? '#1d9a80' : '#0f6b5a') : (on || b.id === 'listPlay') ? '#4a2f8f' : '#261a45';
+    c.fillStyle = disabled ? '#1a1626' : b.kind === 'calm' ? (settings.calm ? '#1d9a80' : '#0f6b5a') : (on || b.id === 'listPlay') ? '#4a2f8f' : '#261a45';
     c.fill();
     c.lineWidth = hov ? 6 : 3; c.strokeStyle = b.kind === 'calm' ? '#7dffd8' : hov ? '#ffffff' : '#8d74e6'; c.stroke();
-    c.fillStyle = '#ffffff';
+    c.fillStyle = disabled ? '#7d7494' : '#ffffff';
     c.font = b.kind === 'calm' ? 'bold 52px system-ui, sans-serif' : 'bold 30px system-ui, sans-serif';
     c.textAlign = 'center';
     const text = b.label() + (b.kind === 'toggle' && on ? ' ✓' : '');
@@ -417,6 +610,7 @@ function onSelect(src: THREE.Object3D, isHand = false) {
   if (!hit) return;
   const b = buttonAt(hit.u, hit.v);
   if (!b) return;
+  if (b.id === 'laser' && laserUnavailable && cam.state !== 'on') return;
   if (b.id === 'slider') setIntensity(Math.min(1, Math.max(0, (hit.u * PW - b.x) / b.w)));
   else b.act();
   drawPanel();
@@ -434,7 +628,9 @@ const cam = {
   copyScene: new THREE.Scene(),
   copyCam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1),
 };
-async function startCamera(): Promise<boolean> {
+async function startCamera(showWarp = true): Promise<boolean> {
+  if (showWarp) warpWanted = true;
+  if (cam.state === 'on') { if (showWarp) setCamStatus('camera warp on'); return true; }
   if (!navigator.mediaDevices?.getUserMedia) { cam.state = 'unsupported'; setCamStatus('camera not supported here · using surface overlays'); return false; }
   cam.state = 'starting'; setCamStatus('asking for camera permission…');
   try {
@@ -464,7 +660,8 @@ async function startCamera(): Promise<boolean> {
     const copy = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: null, depthTest: false }));
     cam.copyScene.add(copy);
     cam.state = 'on';
-    setCamStatus('camera warp on');
+    laserUnavailable = false;
+    setCamStatus(warpWanted ? 'camera warp on' : 'camera on for laser mode');
     return true;
   } catch (e) {
     cam.state = 'denied';
@@ -473,6 +670,8 @@ async function startCamera(): Promise<boolean> {
   }
 }
 function stopCamera() {
+  warpWanted = false;
+  if (settings.laser) { settings.laser = false; }
   if (cam.stream) for (const t of cam.stream.getTracks()) t.stop();
   if (cam.quad) { camera.remove(cam.quad); cam.quad = null; }
   cam.stream = null; cam.state = 'off';
@@ -506,7 +705,7 @@ function placeCameraQuad() {
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const gate = $('gate'), page = $('page'), calmFloat = $('calmFloat');
 function setStatus(s: string) { $('status').textContent = s; }
-function setCamStatus(s: string) { $('camStatus').textContent = s; ($('camBtn') as HTMLButtonElement).textContent = cam.state === 'on' ? 'turn camera warp off' : 'try camera warp'; }
+function setCamStatus(s: string) { $('camStatus').textContent = s; ($('camBtn') as HTMLButtonElement).textContent = cam.state === 'on' && warpWanted ? 'turn camera warp off' : 'try camera warp'; }
 
 function setIntensity(v: number) {
   settings.intensity = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
@@ -553,6 +752,12 @@ function syncUi() {
   $('trackTitle').textContent = trackTitle();
   for (const id of ['prev', 'listPlay', 'next']) ($(id) as HTMLButtonElement).disabled = !accepted || audio.tracks.length === 0;
   $('listPlay').textContent = isList && audio.playing ? '❚❚ pause' : '▶ play';
+  const laserOff = laserUnavailable && cam.state !== 'on';
+  const lb = $('laserBtn') as HTMLButtonElement;
+  lb.disabled = !accepted || laserOff;
+  lb.classList.toggle('on', settings.laser);
+  $('laserNote').textContent = laserOff ? 'laser mode needs the camera, which was not available' : (settings.laser ? 'laser mode on · sensitivity ' : 'laser mode off · sensitivity ') + settings.laserSens;
+  $('laserSensVal').textContent = settings.laserSens;
   const pp = $('playpause') as HTMLButtonElement;
   pp.disabled = audio.kind !== 'file';
   pp.textContent = audio.kind === 'file' && audio.playing ? 'pause file' : 'play file';
@@ -593,7 +798,10 @@ for (const k of ['breathe', 'color', 'trails', 'kaleido', 'pattern', 'gaze'] as 
 for (const m of PATTERN_MODES) {
   $('pat' + m[0].toUpperCase() + m.slice(1)).addEventListener('click', () => setPattern(m));
 }
-$('camBtn').addEventListener('click', () => { if (cam.state === 'on') stopCamera(); else void startCamera(); });
+$('laserBtn').addEventListener('click', () => { if (accepted) void setLaserMode(!settings.laser); });
+$('laserMinus').addEventListener('click', () => stepLaserSens(-1));
+$('laserPlus').addEventListener('click', () => stepLaserSens(1));
+$('camBtn').addEventListener('click', () => { if (cam.state === 'on' && warpWanted) stopCamera(); else void startCamera(true); syncUi(); });
 
 // ---------- XR session ----------
 export const AR_OPTIONAL = ['local-floor', 'hand-tracking', 'hit-test', 'plane-detection', 'mesh-detection', 'anchors'];
@@ -679,7 +887,7 @@ function updateMusicClock(dt: number, b: Bands) {
     if (beatPhase < 0) beatPhase += 1;
   }
   beatPhase = (beatPhase + dt / beatPeriod) % 1;
-  const speed = 0.75 + 0.45 * energy + 0.15 * b.beat;
+  const speed = 0.75 + 0.45 * energy + 0.15 * b.beat + 0.18 * laserActivityForClock; // laser activity nudges the shared clock
   musicClock += dt * speed;
   driftClock += dt * speed;
   spinClock += dt * 0.035 * speed;                  // very slow rotation
@@ -762,6 +970,7 @@ function updatePanelPlacement(dt: number) {
 renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
   const now = time || performance.now();
   const dt = Math.min(0.1, Math.max(0.001, (now - last) / 1000));
+  const dtCalm = Math.min(0.25, Math.max(0.001, (now - last) / 1000)); // CALM keeps its ~1 s fade even on slow frames
   last = now;
   frames++; fpsT += dt;
   if (fpsT >= 1) { fps = frames / fpsT; frames = 0; fpsT = 0; }
@@ -769,7 +978,7 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
   const bands: Bands = audio.update(dt);
 
   // calm fade: ~1 s to plain passthrough, gentle resume
-  calmFade = smooth(calmFade, settings.calm ? 0 : 1, dt, settings.calm ? 0.25 : 0.6);
+  calmFade = smooth(calmFade, settings.calm ? 0 : 1, dtCalm, settings.calm ? 0.25 : 0.6);
   if (calmFade < 0.003) calmFade = 0;
 
   // One shared, smoothed music clock drives breathing, hue, drift, pattern morph and trail length,
@@ -891,7 +1100,7 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
     qm.map = cam.rtA.texture;
     qm.opacity = calmFade;
     // in VR (no passthrough) hide it; it's meant to sit over passthrough
-    cam.quad.visible = sessionMode !== 'immersive-vr' && calmFade > 0.01;
+    cam.quad.visible = warpWanted && sessionMode !== 'immersive-vr' && calmFade > 0.01;
   }
 
   if (gazeField.visible) {
@@ -905,6 +1114,18 @@ renderer.setAnimationLoop((time: number, frame?: XRFrame) => {
     const halfH = pm[5] ? dist / pm[5] : dist * 0.7;
     gazeField.scale.setScalar(Math.max(0.6, halfH * 1.15));
   }
+
+  // laser mode
+  processLaser(dt);
+  laserLevel = smooth(laserLevel, settings.laser && laserCameraReady() ? 1 : 0, dt, settings.calm ? 0.25 : 0.7);
+  const laserVisible = laserLevel > 0.004 && (laserDet.tracks.length > 0 || laserQuad.visible);
+  if (laserLevel > 0.004) {
+    drawLaserOverlay();
+    placeLaserQuad();
+    laserQuad.visible = true;
+    (laserQuad.material as THREE.MeshBasicMaterial).opacity = 1;
+  } else laserQuad.visible = false;
+  void laserVisible;
 
   renderer.render(scene, camera);
 
@@ -938,10 +1159,36 @@ dome.visible = true;
     pattern: settings.pattern, patternLevel, gazeLevel, weights: { ...weights }, dominant: dominantPattern(),
     clock: { musicClock, beatPhase, beatPeriod, energy, swell, huePhase }, effIntensity: settings.intensity * calmFade,
     audio: { kind: audio.kind, status: audio.status, bands: { ...audio.bands } },
-    camera: cam.state, surfaceMode, sessionMode, fps, panelOnWrist,
+    camera: cam.state, surfaceMode, sessionMode, fps, panelOnWrist, warpWanted,
+    laser: { on: settings.laser, level: laserLevel, sens: settings.laserSens, unavailable: laserUnavailable, note: laserNote,
+      blobs: laserDet.lastDetectCount, tracks: laserDet.tracks.map((t) => ({ x: t.x, y: t.y, r: t.r, g: t.g, b: t.b, presence: t.presence, bloom: t.bloom, trail: t.trail.length })),
+      activity: laserDet.activity },
     planes: planes.size, meshes: meshes.size, presenting: renderer.xr.isPresenting,
   }),
-  setIntensity, setCalm, toggleFx, setPattern, startCamera, startMic,
+  setIntensity, setCalm, toggleFx, setPattern, startCamera, startMic, setLaserMode, stepLaserSens,
+  useCameraStream: async (stream: MediaStream) => {
+    // test hook: feed a fake camera stream through the same path
+    const video = document.createElement('video');
+    video.muted = true; video.playsInline = true; video.srcObject = stream;
+    await video.play();
+    cam.stream = stream; cam.video = video;
+    const tex = new THREE.VideoTexture(video);
+    cam.rtA = new THREE.WebGLRenderTarget(640, 480);
+    cam.rtB = new THREE.WebGLRenderTarget(640, 480);
+    cam.mat = new THREE.ShaderMaterial({
+      vertexShader: CAM_VERT, fragmentShader: CAM_FRAG,
+      uniforms: { uVideo: { value: tex }, uPrev: { value: cam.rtA.texture }, uTime: U.uTime, uSwell: U.uSwell, uHue: U.uHue, uIntensity: U.uIntensity,
+        uBreathe: U.uBreathe, uColorOn: U.uColorOn, uTrailsOn: { value: 1 }, uBass: U.uBass, uAspect: { value: 1 } },
+      depthTest: false, depthWrite: false,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), cam.mat);
+    quad.frustumCulled = false; quad.renderOrder = -10;
+    camera.add(quad); cam.quad = quad;
+    if (cam.copyScene.children.length === 0) cam.copyScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: null, depthTest: false })));
+    cam.state = 'on'; laserUnavailable = false;
+    return true;
+  },
+  laserCanvas: () => laserOut.toDataURL(),
   setPanelVisible: (v: boolean) => { panelHidden = !v; },
   drawPanelCanvas: () => panelCanvas.toDataURL(),
   panelButtons: () => buttons.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
